@@ -1,0 +1,769 @@
+import React, { useState } from 'react';
+import { 
+  FileSpreadsheet, 
+  Download, 
+  Save, 
+  Share2, 
+  Check, 
+  PlusCircle, 
+  Layers, 
+  User, 
+  Phone, 
+  MapPin, 
+  Briefcase, 
+  Percent, 
+  X, 
+  FileCheck, 
+  Bath, 
+  Plus,
+  History,
+  Eye
+} from 'lucide-react';
+import { Quotation, QuoteSection, QuoteItem, GroheProduct, ShowroomInfo, PdfExportOptions, QuoteVersionRecord, PipelineStatus } from '../types';
+
+import { exportQuotationToPdf } from '../services/pdfExport';
+import { exportQuotationToExcel } from '../services/excelExport';
+import { getActiveTemplateLogos } from '../services/templateLogos';
+import { BathroomSectionCard } from './BathroomSectionCard';
+import { QuoteVersionHistoryModal } from './QuoteVersionHistoryModal';
+import { PipelineStatusSelector } from './PipelineStatusSelector';
+import { 
+  addQuoteSection, 
+  removeQuoteSection, 
+  renameQuoteSection, 
+  duplicateQuoteSection, 
+  reorderSection, 
+  reorderItemInSection,
+  moveItemToSection,
+  calculateQuoteTotals,
+  getAllQuoteItems,
+  normalizeQuote
+} from '../utils/quoteUtils';
+
+interface QuotationBuilderProps {
+  quote: Quotation;
+  setQuote: React.Dispatch<React.SetStateAction<Quotation>>;
+  showroom: ShowroomInfo;
+  onSaveQuote: (createNewVersion?: boolean) => void;
+  onRestoreVersion?: (versionRecord: QuoteVersionRecord) => Promise<void> | void;
+  onOpenCatalog: (targetSectionId?: string) => void;
+}
+
+export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
+  quote: rawQuote,
+  setQuote,
+  showroom,
+  onSaveQuote,
+  onRestoreVersion,
+  onOpenCatalog
+}) => {
+  const quote = normalizeQuote(rawQuote);
+  const [copySuccess, setCopySuccess] = useState(false);
+  const [newSectionName, setNewSectionName] = useState('');
+  const [showAddSectionInput, setShowAddSectionInput] = useState(false);
+  const [showVersionHistoryModal, setShowVersionHistoryModal] = useState(false);
+
+  // PDF Export Modal Options State
+  const [showPdfModal, setShowPdfModal] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [pdfOptions, setPdfOptions] = useState<PdfExportOptions>({
+    showMrpColumn: true,
+    showDiscountColumn: true,
+    showPriceSegmentColumn: true,
+    showSerialNumberColumn: true,
+    showSkuCodeColumn: true,
+    showImageColumn: true,
+    showCountryOfOriginColumn: false,
+    showDesignCollection: false,
+    showStatusColumn: false,
+    includeCompanyHeaderFooter: true,
+    includeGrandTotalRow: true
+  });
+
+  // Customer Input Handlers
+  const handleCustomerChange = (field: string, value: string) => {
+    setQuote(prev => ({
+      ...prev,
+      customer: {
+        ...prev.customer,
+        [field]: value
+      }
+    }));
+  };
+
+  // Section Handlers
+  const handleAddNewBathroom = (name?: string) => {
+    setQuote(prev => addQuoteSection(prev, name || newSectionName));
+    setNewSectionName('');
+    setShowAddSectionInput(false);
+  };
+
+  const handleUpdateSectionName = (sectionId: string, newName: string) => {
+    setQuote(prev => renameQuoteSection(prev, sectionId, newName));
+  };
+
+  const handleDeleteSection = (sectionId: string) => {
+    setQuote(prev => removeQuoteSection(prev, sectionId));
+  };
+
+  const handleDuplicateSection = (sectionId: string) => {
+    setQuote(prev => duplicateQuoteSection(prev, sectionId));
+  };
+
+  const handleMoveSection = (fromIdx: number, toIdx: number) => {
+    setQuote(prev => reorderSection(prev, fromIdx, toIdx));
+  };
+
+  // Item Handlers inside Section
+  const handleAddItemToSection = (sectionId: string, item: QuoteItem) => {
+    setQuote(prev => {
+      const norm = normalizeQuote(prev);
+      const updatedSections = norm.sections.map(sec => {
+        if (sec.id === sectionId) {
+          return {
+            ...sec,
+            items: [...sec.items, item]
+          };
+        }
+        return sec;
+      });
+
+      return {
+        ...norm,
+        sections: updatedSections,
+        items: getAllQuoteItems({ ...norm, sections: updatedSections }),
+        updatedAt: new Date().toISOString()
+      };
+    });
+  };
+
+  const handleUpdateItem = (sectionId: string, itemId: string, updater: (item: QuoteItem) => QuoteItem) => {
+    setQuote(prev => {
+      const norm = normalizeQuote(prev);
+      const updatedSections = norm.sections.map(sec => {
+        if (sec.id === sectionId) {
+          return {
+            ...sec,
+            items: sec.items.map(it => it.id === itemId ? updater(it) : it)
+          };
+        }
+        return sec;
+      });
+
+      return {
+        ...norm,
+        sections: updatedSections,
+        items: getAllQuoteItems({ ...norm, sections: updatedSections }),
+        updatedAt: new Date().toISOString()
+      };
+    });
+  };
+
+  const handleDeleteItem = (sectionId: string, itemId: string) => {
+    setQuote(prev => {
+      const norm = normalizeQuote(prev);
+      const updatedSections = norm.sections.map(sec => {
+        if (sec.id === sectionId) {
+          return {
+            ...sec,
+            items: sec.items.filter(it => it.id !== itemId)
+          };
+        }
+        return sec;
+      });
+
+      return {
+        ...norm,
+        sections: updatedSections,
+        items: getAllQuoteItems({ ...norm, sections: updatedSections }),
+        updatedAt: new Date().toISOString()
+      };
+    });
+  };
+
+  const handleReorderItem = (sectionId: string, fromIndex: number, toIndex: number) => {
+    setQuote(prev => reorderItemInSection(prev, sectionId, fromIndex, toIndex));
+  };
+
+  const handleMoveItemToSection = (itemId: string, sourceSectionId: string, targetSectionId: string) => {
+    setQuote(prev => moveItemToSection(prev, itemId, targetSectionId));
+  };
+
+  // Trigger PDF Generation with current options
+  const handleGeneratePdf = async () => {
+    setIsExportingPdf(true);
+    try {
+      await exportQuotationToPdf(quote, showroom, pdfOptions);
+    } catch (err) {
+      console.error('PDF export error', err);
+    } finally {
+      setIsExportingPdf(false);
+      setShowPdfModal(false);
+    }
+  };
+
+  // Grand Totals Calculation
+  const grandTotals = calculateQuoteTotals(quote);
+
+  // Share text summary
+  const handleCopySummary = () => {
+    const sectionSummaries = quote.sections.map((sec, idx) => {
+      const itemsList = sec.items.map(it => `  • ${it.product.skuCode}: ${it.product.description.substring(0, 30)} (Qty ${it.quantity})`).join('\n');
+      return `*${idx + 1}. ${sec.name.toUpperCase()}* (${sec.items.length} items)\n${itemsList || '  (No items)'}`;
+    }).join('\n\n');
+
+    const summaryText = `*KP STUDIO SURAT - GROHE QUOTATION*\nQuote No: ${quote.quoteNumber} (v${quote.version || 1})\nCustomer: ${quote.customer.name || 'Valued Client'}\nTotal Bathrooms: ${quote.sections.length}\nTotal Fittings: ${grandTotals.totalItemsCount}\n\n${sectionSummaries}\n\n*Grand Total Summary*\nTotal List Price (MRP): ₹${Math.round(grandTotals.totalMrp).toLocaleString('en-IN')}\n*Net Grand Offer: ₹${Math.round(grandTotals.finalNetPayable).toLocaleString('en-IN')}*\nTotal Savings: ₹${Math.round(grandTotals.totalSavings).toLocaleString('en-IN')} (${grandTotals.overallSavingsPercent}% Off)\n\nThank you for choosing KP Studio Surat.`;
+    navigator.clipboard.writeText(summaryText);
+    setCopySuccess(true);
+    setTimeout(() => setCopySuccess(false), 2500);
+  };
+
+  return (
+    <div className="bg-[#FAFAF9] min-h-screen p-2 sm:p-4 rounded-2xl space-y-5 font-sans text-[#1C1B1A] pb-6">
+      
+      {/* Top Ribbon / Action Header */}
+      <div className="bg-white text-[#1C1B1A] rounded-xl p-4 shadow-[0_1px_3px_rgba(0,0,0,0.03)] flex flex-col md:flex-row md:items-center justify-between gap-3 border border-[#E7E5E2]">
+        
+        {/* Left Sheet Title & Status */}
+        <div className="flex items-center space-x-3">
+          <div className="w-10 h-10 bg-[#EBF1F7] text-[#1E3A5F] rounded-lg flex items-center justify-center font-bold shadow-xs">
+            <Bath className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono font-bold text-sm tracking-wide text-[#1C1B1A]">
+                #{quote.quoteNumber}
+              </span>
+              <span className="bg-[#FDF6E9] text-[#8C6225] border border-[#F2DCB3] font-mono font-bold text-[10px] px-2 py-0.5 rounded-md uppercase">
+                Rev v{quote.version || 1}
+              </span>
+              <PipelineStatusSelector
+                status={quote.pipelineStatus || 'Draft'}
+                onChange={(newSt: PipelineStatus) => {
+                  setQuote(prev => ({
+                    ...prev,
+                    pipelineStatus: newSt,
+                    updatedAt: new Date().toISOString()
+                  }));
+                }}
+                size="sm"
+              />
+              <span className="bg-[#FAFAF9] text-[#6B6864] text-[10px] font-medium px-2 py-0.5 rounded-md border border-[#E7E5E2]">
+                {quote.sections.length} Bathroom Section{quote.sections.length === 1 ? '' : 's'}
+              </span>
+            </div>
+            <p className="text-[11px] text-[#6B6864] mt-0.5">
+              Room Zoning & Fitting Specifications • Live Calculation & Auto-Save
+            </p>
+          </div>
+        </div>
+
+        {/* Action Buttons Toolbar */}
+        <div className="flex flex-wrap items-center gap-2">
+          
+          <button
+            onClick={() => onSaveQuote(false)}
+            className="bg-[#1E3A5F] hover:bg-[#162D4A] text-white font-semibold px-3 py-1.5 rounded-lg text-xs flex items-center space-x-1.5 shadow-xs transition-colors cursor-pointer"
+            title="Save changes to cloud database"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>Save</span>
+          </button>
+
+          <button
+            onClick={() => onSaveQuote(true)}
+            className="bg-white hover:bg-[#FAFAF9] text-[#8C6225] border border-[#F2DCB3] bg-[#FDF6E9]/40 font-semibold px-3 py-1.5 rounded-lg text-xs flex items-center space-x-1.5 shadow-xs transition-colors cursor-pointer"
+            title="Save as new version (e.g., V2, V3)"
+          >
+            <Layers className="w-3.5 h-3.5 text-[#B8863B]" />
+            <span>Save as Rev v{(quote.version || 1) + 1}</span>
+          </button>
+
+          <button
+            id="btn-quote-version-history"
+            onClick={() => setShowVersionHistoryModal(true)}
+            className="bg-white hover:bg-[#FAFAF9] text-[#1C1B1A] border border-[#E7E5E2] font-semibold px-3 py-1.5 rounded-lg text-xs flex items-center space-x-1.5 shadow-xs transition-colors cursor-pointer"
+            title="View full Version History, compare revisions, and restore snapshots"
+          >
+            <History className="w-3.5 h-3.5 text-[#1E3A5F]" />
+            <span>History</span>
+            {(quote.versionHistory?.length || 0) > 0 && (
+              <span className="bg-[#EBF1F7] text-[#1E3A5F] text-[10px] font-mono font-bold px-1.5 py-0.2 rounded-full">
+                {(quote.versionHistory?.length || 0) + 1}
+              </span>
+            )}
+          </button>
+
+          <button
+            onClick={() => exportQuotationToExcel(quote, showroom)}
+            disabled={grandTotals.totalItemsCount === 0}
+            className="bg-white hover:bg-[#FAFAF9] disabled:opacity-40 text-[#2E5E42] border border-[#CBE2D4] bg-[#EAF3ED]/30 font-semibold px-3 py-1.5 rounded-lg text-xs flex items-center space-x-1.5 shadow-xs transition-colors cursor-pointer"
+            title="Export full multi-bathroom quotation to Microsoft Excel (.xlsx)"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-[#3F7D58]" />
+            <span>Excel</span>
+          </button>
+
+          <button
+            onClick={() => setShowPdfModal(true)}
+            disabled={grandTotals.totalItemsCount === 0}
+            className="bg-white hover:bg-[#FAFAF9] disabled:opacity-40 text-[#1C1B1A] border border-[#E7E5E2] font-semibold px-3 py-1.5 rounded-lg text-xs flex items-center space-x-1.5 shadow-xs transition-colors cursor-pointer"
+            title="Export customized client PDF grouped by bathrooms"
+          >
+            <Download className="w-3.5 h-3.5 text-[#1E3A5F]" />
+            <span>Export PDF</span>
+          </button>
+
+          <button
+            onClick={handleCopySummary}
+            className="bg-white hover:bg-[#FAFAF9] text-[#6B6864] hover:text-[#1C1B1A] border border-[#E7E5E2] font-medium px-2.5 py-1.5 rounded-lg text-xs flex items-center space-x-1 transition-colors cursor-pointer shadow-xs"
+          >
+            {copySuccess ? <Check className="w-3.5 h-3.5 text-[#3F7D58]" /> : <Share2 className="w-3.5 h-3.5" />}
+            <span>{copySuccess ? 'Copied' : 'Share'}</span>
+          </button>
+
+        </div>
+      </div>
+
+      {/* PDF Options Modal */}
+      {showPdfModal && (
+        <div className="fixed inset-0 z-50 bg-[#1C1B1A]/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl shadow-xl max-w-lg w-full border border-[#E7E5E2] overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="bg-[#0F213F] text-white p-4 flex items-center justify-between border-b border-[#1E3A5F]">
+              <div className="flex items-center space-x-2.5">
+                <FileCheck className="w-5 h-5 text-[#38BDF8]" />
+                <div>
+                  <h3 className="font-serif font-bold text-sm text-white">GROHE Selection Sheet PDF Export</h3>
+                  <p className="text-[10px] text-blue-200">Matching Real Master Template with 6 Logos & Multiple Bathroom Sections</p>
+                </div>
+              </div>
+              <button 
+                onClick={() => setShowPdfModal(false)}
+                className="text-white/70 hover:text-white transition-colors p-1 rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {/* Template Feature Highlights Banner */}
+              <div className="bg-[#F0F7FF] border border-[#BFDBFE] rounded-lg p-3 text-xs text-[#1E3A5F] space-y-1.5">
+                <div className="font-bold flex items-center justify-between">
+                  <span>Layout Specification:</span>
+                  <span className="bg-[#1E3A5F] text-white text-[9px] px-2 py-0.5 rounded font-mono">GROHE MASTER TEMPLATE</span>
+                </div>
+                <ul className="text-[11px] text-[#334155] space-y-1 list-disc list-inside">
+                  <li><strong>Header:</strong> KP Studio &amp; GROHE logos side-by-side with customer &amp; project details</li>
+                  <li><strong>Subheader:</strong> "Bathroom option -I", "-II", etc. with quote date</li>
+                  <li><strong>Table:</strong> S/R | SKU CODE | IMAGE | DESCRIPTION | MRP | QTY | TOTAL | DIS% | OFFER PRICE</li>
+                  <li><strong>Subtotal:</strong> Individual TOTAL row per bathroom section + Grand Total at end</li>
+                  <li><strong>Footer:</strong> LIXIL, QUTONE, CARYSIL brand logos &amp; KP Studio address block</li>
+                </ul>
+              </div>
+
+              {/* Direct Link to Pre-Generated Master Template Test PDF */}
+              <div className="flex items-center justify-between p-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-xs">
+                <div>
+                  <span className="font-semibold text-[#0F172A] block">Test Master Template PDF</span>
+                  <span className="text-[11px] text-[#64748B]">Pre-rendered with 2 bathroom sections (Master &amp; Guest Bath)</span>
+                </div>
+                <a
+                  href="/test_grohe_selection_sheet.pdf"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 bg-[#0F213F] hover:bg-[#1E3A5F] text-white font-semibold rounded text-xs transition-colors flex items-center space-x-1"
+                >
+                  <Eye className="w-3.5 h-3.5 mr-1" />
+                  <span>View Test PDF</span>
+                </a>
+              </div>
+
+              {/* Active Logos Live Visual Verification */}
+              {(() => {
+                const activeLogos = getActiveTemplateLogos(showroom);
+                return (
+                  <div className="bg-[#FAFAF9] border border-[#E7E5E2] rounded-lg p-3 space-y-2">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-[#1C1B1A]">Active Branding &amp; Master Logos:</span>
+                      <span className="text-[#6B6864] text-[10px]">Configurable in Showroom Settings</span>
+                    </div>
+                    <div className="flex items-center gap-2 bg-white p-2 rounded-md border border-[#E2E8F0] overflow-x-auto">
+                      <div className="h-9 px-2 bg-[#FAFAF9] rounded flex items-center shrink-0 border border-[#F1F5F9]" title="Header KP Studio Logo">
+                        <img src={activeLogos.headerCompany} alt="KP Studio Logo" className="h-7 max-w-[85px] object-contain" />
+                      </div>
+                      <div className="h-9 px-2 bg-[#FAFAF9] rounded flex items-center shrink-0 border border-[#F1F5F9]" title="Header GROHE Logo">
+                        <img src={activeLogos.headerGrohe} alt="GROHE Logo" className="h-7 max-w-[85px] object-contain" />
+                      </div>
+                      <div className="h-9 px-2 bg-[#FAFAF9] rounded flex items-center shrink-0 border border-[#F1F5F9]" title="Footer LIXIL Logo">
+                        <img src={activeLogos.footerLixil} alt="LIXIL Logo" className="h-6 max-w-[85px] object-contain" />
+                      </div>
+                      <div className="h-9 px-2 bg-[#FAFAF9] rounded flex items-center shrink-0 border border-[#F1F5F9]" title="Footer Qutone Logo">
+                        <img src={activeLogos.footerQutone} alt="Qutone Logo" className="h-5 max-w-[70px] object-contain" />
+                      </div>
+                      <div className="h-9 px-2 bg-[#FAFAF9] rounded flex items-center shrink-0 border border-[#F1F5F9]" title="Footer Carysil Logo">
+                        <img src={activeLogos.footerCarysil} alt="Carysil Logo" className="h-5 max-w-[70px] object-contain" />
+                      </div>
+                      <div className="h-9 px-2 bg-[#FAFAF9] rounded flex items-center shrink-0 border border-[#F1F5F9]" title="Footer KP Studio Address">
+                        <img src={activeLogos.footerAddress} alt="KP Studio Address" className="h-6 max-w-[100px] object-contain" />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="space-y-3 max-h-[40vh] overflow-y-auto pr-1">
+                {/* Column Visibility Group */}
+                <div className="space-y-2.5 bg-[#FAFAF9] p-3 rounded-lg border border-[#E7E5E2] text-xs">
+                  <div className="text-[11px] font-semibold text-[#1E3A5F] uppercase tracking-wider">
+                    Table Options
+                  </div>
+
+                  <label className="flex items-center space-x-2.5 cursor-pointer font-medium text-[#1C1B1A]">
+                    <input
+                      type="checkbox"
+                      checked={pdfOptions.showSkuCodeColumn !== false}
+                      onChange={(e) => setPdfOptions(p => ({ ...p, showSkuCodeColumn: e.target.checked }))}
+                      className="w-4 h-4 rounded text-[#1E3A5F] focus:ring-[#1E3A5F] border-[#E7E5E2]"
+                    />
+                    <span>Show SKU Code column (uncheck to hide SKU codes for clients)</span>
+                  </label>
+
+                  <label className="flex items-center space-x-2.5 cursor-pointer font-medium text-[#1C1B1A]">
+                    <input
+                      type="checkbox"
+                      checked={pdfOptions.showImageColumn !== false}
+                      onChange={(e) => setPdfOptions(p => ({ ...p, showImageColumn: e.target.checked }))}
+                      className="w-4 h-4 rounded text-[#1E3A5F] focus:ring-[#1E3A5F] border-[#E7E5E2]"
+                    />
+                    <span>Include Product Photos in IMAGE column (High-Res 2x enlarged)</span>
+                  </label>
+
+                  <label className="flex items-center space-x-2.5 cursor-pointer font-medium text-[#1C1B1A]">
+                    <input
+                      type="checkbox"
+                      checked={pdfOptions.includeCompanyHeaderFooter}
+                      onChange={(e) => setPdfOptions(p => ({ ...p, includeCompanyHeaderFooter: e.target.checked }))}
+                      className="w-4 h-4 rounded text-[#1E3A5F] focus:ring-[#1E3A5F] border-[#E7E5E2]"
+                    />
+                    <span>Include 6 Template Logos (Header &amp; 4 Footer Partner Logos)</span>
+                  </label>
+
+                  <label className="flex items-center space-x-2.5 cursor-pointer font-medium text-[#1C1B1A]">
+                    <input
+                      type="checkbox"
+                      checked={pdfOptions.includeGrandTotalRow}
+                      onChange={(e) => setPdfOptions(p => ({ ...p, includeGrandTotalRow: e.target.checked }))}
+                      className="w-4 h-4 rounded text-[#1E3A5F] focus:ring-[#1E3A5F] border-[#E7E5E2]"
+                    />
+                    <span>Include Overall Grand Total Summary across all bathroom options</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end space-x-2 pt-2 border-t border-[#E7E5E2]">
+                <button
+                  type="button"
+                  onClick={() => setShowPdfModal(false)}
+                  className="px-3.5 py-1.5 bg-white border border-[#E7E5E2] hover:bg-[#FAFAF9] text-[#6B6864] font-semibold rounded-lg text-xs transition-colors"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  disabled={isExportingPdf}
+                  onClick={handleGeneratePdf}
+                  className="px-4 py-1.5 bg-[#1E3A5F] hover:bg-[#162D4A] disabled:opacity-50 text-white font-semibold rounded-lg text-xs shadow-xs flex items-center space-x-1.5 cursor-pointer transition-colors"
+                >
+                  <Download className={`w-3.5 h-3.5 ${isExportingPdf ? 'animate-bounce' : ''}`} />
+                  <span>{isExportingPdf ? 'Generating Master PDF...' : 'Download Current Quote PDF'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Customer & Quote Parameters Header Form */}
+      <div className="bg-white rounded-xl border border-[#E7E5E2] shadow-[0_1px_3px_rgba(0,0,0,0.03)] p-4 text-xs space-y-3">
+        
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          
+          {/* Customer Name */}
+          <div>
+            <label className="block text-[11px] font-semibold text-[#6B6864] uppercase mb-1">
+              Customer Name
+            </label>
+            <input
+              type="text"
+              placeholder="e.g. Mr. Rajesh Patel"
+              value={quote.customer.name}
+              onChange={(e) => handleCustomerChange('name', e.target.value)}
+              className="w-full h-9 px-3 bg-[#FAFAF9] border border-[#E7E5E2] rounded-lg text-xs font-semibold text-[#1C1B1A] placeholder-[#9A9792] focus:bg-white focus:border-[#1E3A5F] focus:ring-1 focus:ring-[#1E3A5F] focus:outline-none transition-colors"
+            />
+          </div>
+
+          {/* Contact Mobile */}
+          <div>
+            <label className="block text-[11px] font-semibold text-[#6B6864] uppercase mb-1">
+              Phone / Mobile
+            </label>
+            <input
+              type="text"
+              placeholder="+91 98980 12345"
+              value={quote.customer.phone}
+              onChange={(e) => handleCustomerChange('phone', e.target.value)}
+              className="w-full h-9 px-3 bg-[#FAFAF9] border border-[#E7E5E2] rounded-lg text-xs font-mono font-medium text-[#1C1B1A] placeholder-[#9A9792] focus:bg-white focus:border-[#1E3A5F] focus:ring-1 focus:ring-[#1E3A5F] focus:outline-none transition-colors"
+            />
+          </div>
+
+          {/* Site Address */}
+          <div>
+            <label className="block text-[11px] font-semibold text-[#6B6864] uppercase mb-1">
+              Site Address / Location
+            </label>
+            <input
+              type="text"
+              placeholder="e.g. Bungalow 14, VIP Road, Surat"
+              value={quote.customer.projectAddress}
+              onChange={(e) => handleCustomerChange('projectAddress', e.target.value)}
+              className="w-full h-9 px-3 bg-[#FAFAF9] border border-[#E7E5E2] rounded-lg text-xs font-medium text-[#1C1B1A] placeholder-[#9A9792] focus:bg-white focus:border-[#1E3A5F] focus:ring-1 focus:ring-[#1E3A5F] focus:outline-none transition-colors"
+            />
+          </div>
+
+          {/* Architect / Designer */}
+          <div>
+            <label className="block text-[11px] font-semibold text-[#6B6864] uppercase mb-1">
+              Architect / Designer
+            </label>
+            <input
+              type="text"
+              placeholder="e.g. Studio Design Craft"
+              value={quote.customer.architectName}
+              onChange={(e) => handleCustomerChange('architectName', e.target.value)}
+              className="w-full h-9 px-3 bg-[#FAFAF9] border border-[#E7E5E2] rounded-lg text-xs font-medium text-[#1C1B1A] placeholder-[#9A9792] focus:bg-white focus:border-[#1E3A5F] focus:ring-1 focus:ring-[#1E3A5F] focus:outline-none transition-colors"
+            />
+          </div>
+
+        </div>
+
+        {/* Global Trade Discount and Parameters Bar */}
+        <div className="pt-2 border-t border-[#E7E5E2] flex flex-wrap items-center justify-between gap-3 text-xs bg-[#FAFAF9] p-3 rounded-lg border border-[#E7E5E2]">
+          
+          <div className="flex items-center space-x-2">
+            <span className="font-semibold text-[#1C1B1A]">Default Trade Discount:</span>
+            <input
+              type="number"
+              min="0"
+              max="100"
+              step="any"
+              value={quote.defaultDiscountPercent}
+              onChange={(e) => setQuote(prev => ({ ...prev, defaultDiscountPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)) }))}
+              className="w-16 h-8 px-2 bg-white border border-[#E7E5E2] rounded-md font-mono font-bold text-center text-[#1E3A5F] text-xs shadow-2xs focus:border-[#1E3A5F] focus:outline-none"
+              title="Applied to all line items by default (except rows with manual discount edits)"
+            />
+            <span className="font-semibold text-[#1E3A5F]">% Off MRP</span>
+            <span className="text-[11px] text-[#6B6864] hidden md:inline">
+              (Quote-level default; individual rows can still be manually edited)
+            </span>
+          </div>
+
+          <div className="flex items-center space-x-2">
+            <span className="font-medium text-[#6B6864]">Lump-Sum Extra Off (₹):</span>
+            <input
+              type="number"
+              min="0"
+              placeholder="0"
+              value={quote.extraLumpSumDiscount || ''}
+              onChange={(e) => setQuote(prev => ({ ...prev, extraLumpSumDiscount: Math.max(0, Number(e.target.value)) }))}
+              className="w-24 h-8 px-2 bg-white border border-[#E7E5E2] rounded-md font-mono font-semibold text-right text-[#1C1B1A] focus:border-[#1E3A5F] focus:outline-none"
+            />
+          </div>
+
+          <div className="flex items-center space-x-2">
+            <span className="font-medium text-[#6B6864]">GST Rule:</span>
+            <select
+              value={quote.taxType}
+              onChange={(e) => setQuote(prev => ({ ...prev, taxType: e.target.value as any }))}
+              className="h-8 px-2 bg-white border border-[#E7E5E2] rounded-md font-medium text-[#1C1B1A] focus:border-[#1E3A5F] focus:outline-none text-xs"
+            >
+              <option value="inclusive">Inclusive (18% GST)</option>
+              <option value="exclusive">18% GST Extra</option>
+              <option value="none">Exempt / Base Only</option>
+            </select>
+          </div>
+
+          <div className="flex items-center space-x-2">
+            <span className="font-medium text-[#6B6864]">Executive:</span>
+            <input
+              type="text"
+              value={quote.salesExecutive}
+              onChange={(e) => setQuote(prev => ({ ...prev, salesExecutive: e.target.value }))}
+              className="w-32 h-8 px-2 bg-white border border-[#E7E5E2] rounded-md text-[#1C1B1A] font-medium focus:border-[#1E3A5F] focus:outline-none text-xs"
+            />
+          </div>
+
+        </div>
+
+      </div>
+
+      {/* Bathroom Section Controls Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3.5 px-4 rounded-xl border border-[#E7E5E2] shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
+        <div className="flex items-center space-x-2">
+          <Bath className="w-4 h-4 text-[#1E3A5F]" />
+          <h2 className="font-serif font-bold text-sm sm:text-base text-[#1C1B1A]">
+            Bathroom Sections ({quote.sections.length})
+          </h2>
+          <span className="text-xs text-[#6B6864] font-normal">
+            • <span className="font-mono">{grandTotals.totalItemsCount}</span> total fittings specified
+          </span>
+        </div>
+
+        {/* Add Bathroom Section Button & Inline Form */}
+        <div className="flex items-center space-x-2">
+          {showAddSectionInput ? (
+            <div className="flex items-center space-x-1.5 animate-in fade-in duration-150">
+              <input
+                type="text"
+                autoFocus
+                placeholder="e.g. Master Bathroom, Powder Room..."
+                value={newSectionName}
+                onChange={(e) => setNewSectionName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleAddNewBathroom();
+                  if (e.key === 'Escape') setShowAddSectionInput(false);
+                }}
+                className="h-8 px-3 bg-white border border-[#1E3A5F] rounded-lg text-xs font-semibold text-[#1C1B1A] focus:outline-none w-48 sm:w-56"
+              />
+              <button
+                onClick={() => handleAddNewBathroom()}
+                className="h-8 bg-[#1E3A5F] hover:bg-[#162D4A] text-white font-semibold px-3 rounded-lg text-xs shadow-xs transition-colors cursor-pointer"
+              >
+                Add
+              </button>
+              <button
+                onClick={() => setShowAddSectionInput(false)}
+                className="h-8 text-[#6B6864] hover:text-[#1C1B1A] px-2 text-xs font-medium cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              onClick={() => setShowAddSectionInput(true)}
+              className="bg-[#1E3A5F] hover:bg-[#162D4A] text-white font-semibold px-3.5 py-1.5 rounded-lg text-xs flex items-center space-x-1.5 shadow-xs transition-colors active:scale-95 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Bathroom Section</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Render All Bathroom Section Cards */}
+      <div className="space-y-6">
+        {quote.sections.map((section, idx) => (
+          <BathroomSectionCard
+            key={section.id}
+            section={section}
+            sectionIndex={idx}
+            totalSections={quote.sections.length}
+            defaultDiscount={quote.defaultDiscountPercent}
+            allSections={quote.sections}
+            onUpdateSectionName={handleUpdateSectionName}
+            onDeleteSection={handleDeleteSection}
+            onDuplicateSection={handleDuplicateSection}
+            onMoveSection={handleMoveSection}
+            onAddItem={handleAddItemToSection}
+            onUpdateItem={handleUpdateItem}
+            onDeleteItem={handleDeleteItem}
+            onReorderItem={handleReorderItem}
+            onMoveItemToSection={handleMoveItemToSection}
+            onOpenCatalogForSection={(secId) => onOpenCatalog(secId)}
+          />
+        ))}
+      </div>
+
+      {/* Bottom "+ Add Bathroom" Banner */}
+      <div className="text-center py-2">
+        <button
+          onClick={() => handleAddNewBathroom()}
+          className="bg-white hover:bg-[#FAFAF9] border border-dashed border-[#E7E5E2] hover:border-[#1E3A5F] text-[#1E3A5F] font-semibold px-5 py-2.5 rounded-xl text-xs inline-flex items-center space-x-2 transition-all shadow-xs cursor-pointer"
+        >
+          <PlusCircle className="w-4 h-4 text-[#1E3A5F]" />
+          <span>Add Another Bathroom Section</span>
+        </button>
+      </div>
+
+      {/* Grand Total Summary Card */}
+      <div className="flex justify-end pt-3">
+        <div className="w-full sm:w-auto sm:min-w-[420px] bg-white rounded-xl border border-[#E7E5E2] shadow-[0_1px_3px_rgba(0,0,0,0.03)] p-5 space-y-3 text-xs">
+          
+          <div className="font-serif font-bold text-sm text-[#1C1B1A] border-b border-[#E7E5E2] pb-2.5 flex items-center justify-between">
+            <span>Overall Grand Total Summary</span>
+            <span className="text-[10px] font-mono font-medium text-[#6B6864] bg-[#FAFAF9] px-2 py-0.5 rounded border border-[#E7E5E2]">
+              {quote.sections.length} Bathrooms • {grandTotals.totalItemsCount} Items
+            </span>
+          </div>
+
+          <div className="flex justify-between items-center text-[#6B6864]">
+            <span>Grand List Price Total (MRP):</span>
+            <span className="font-mono font-semibold text-[#1C1B1A] text-sm">
+              ₹{Math.round(grandTotals.totalMrp).toLocaleString('en-IN')}
+            </span>
+          </div>
+
+          <div className="flex justify-between items-center text-[#2E5E42]">
+            <span className="flex items-center gap-1.5">
+              <span>Total Customer Savings:</span>
+              <span className="bg-[#EAF3ED] text-[#2E5E42] border border-[#CBE2D4] font-mono font-bold text-[10px] px-1.5 py-0.2 rounded">
+                {grandTotals.overallSavingsPercent}% OFF
+              </span>
+            </span>
+            <span className="font-mono font-bold text-sm">
+              - ₹{Math.round(grandTotals.totalSavings).toLocaleString('en-IN')}
+            </span>
+          </div>
+
+          {grandTotals.extraLumpSumDiscount > 0 && (
+            <div className="flex justify-between items-center text-[#8C6225]">
+              <span>Extra Lump-Sum Discount:</span>
+              <span className="font-mono font-semibold text-sm">
+                - ₹{grandTotals.extraLumpSumDiscount.toLocaleString('en-IN')}
+              </span>
+            </div>
+          )}
+
+          <div className="pt-3 border-t border-[#E7E5E2] flex justify-between items-center text-[#1C1B1A]">
+            <div>
+              <span className="font-serif font-bold text-sm uppercase block tracking-tight text-[#1C1B1A]">
+                Net Payable Grand Total
+              </span>
+              <span className="text-[10px] text-[#6B6864]">
+                {quote.taxType === 'inclusive' ? 'All prices inclusive of 18% GST' : '18% GST extra applicable'}
+              </span>
+            </div>
+            <span className="font-mono font-bold text-2xl sm:text-3xl text-[#9C7A3C]">
+              ₹{Math.round(grandTotals.finalNetPayable).toLocaleString('en-IN')}
+            </span>
+          </div>
+
+        </div>
+      </div>
+
+      {/* Version History Modal */}
+      <QuoteVersionHistoryModal
+        quote={quote}
+        showroom={showroom}
+        isOpen={showVersionHistoryModal}
+        onClose={() => setShowVersionHistoryModal(false)}
+        onRestoreVersion={async (ver) => {
+          if (onRestoreVersion) {
+            await onRestoreVersion(ver);
+          }
+          setShowVersionHistoryModal(false);
+        }}
+      />
+
+    </div>
+  );
+};

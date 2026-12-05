@@ -1,0 +1,113 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Team member user profile",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["uid", "email"]
+    },
+    "GroheProduct": {
+      "title": "GroheProduct",
+      "description": "Catalog product items stored centrally in Firestore",
+      "type": "object",
+      "properties": {
+        "skuCode": { "type": "string" },
+        "brand": { "type": "string" },
+        "description": { "type": "string" },
+        "designGroup": { "type": "string" },
+        "priceSegment": { "type": "string" },
+        "mrp": { "type": "number" },
+        "dp": { "type": "number" },
+        "status": { "type": "string" },
+        "countryOfOrigin": { "type": "string" },
+        "productType": { "type": "string" },
+        "productTypeGroup": { "type": "string" },
+        "finish": { "type": "string" },
+        "uploadedBy": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["skuCode", "description", "mrp"]
+    },
+    "Quotation": {
+      "title": "Quotation",
+      "description": "Quotation record created by sales executive",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "quoteNumber": { "type": "string" },
+        "version": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "userId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "salesExecutive": { "type": "string" },
+        "customer": { "type": "object" },
+        "items": { "type": "array" },
+        "defaultDiscountPercent": { "type": "number" },
+        "extraLumpSumDiscount": { "type": "number" },
+        "taxRatePercent": { "type": "number" },
+        "taxType": { "type": "string" },
+        "status": { "type": "string" },
+        "notes": { "type": "string" }
+      },
+      "required": ["id", "quoteNumber", "userId", "customer", "items"]
+    },
+    "ShowroomConfig": {
+      "title": "ShowroomConfig",
+      "description": "Showroom branding and configuration",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "tagline": { "type": "string" },
+        "address": { "type": "string" },
+        "city": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "gstin": { "type": "string" },
+        "termsAndConditions": { "type": "array" }
+      }
+    },
+    "ProductPhoto": {
+      "title": "ProductPhoto",
+      "description": "Isolated product specification photo for a specific SKU",
+      "type": "object",
+      "properties": {
+        "skuCode": { "type": "string" },
+        "photoData": { "type": "string" },
+        "uploadedBy": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "sizeBytes": { "type": "number" }
+      },
+      "required": ["skuCode", "photoData"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "User profile records"
+    },
+    "/products/{productId}": {
+      "schema": "GroheProduct",
+      "description": "Centrally stored product catalog"
+    },
+    "/productPhotos/{photoId}": {
+      "schema": "ProductPhoto",
+      "description": "Isolated product specification photos stored separately for zero catalog bloat"
+    },
+    "/quotations/{quotationId}": {
+      "schema": "Quotation",
+      "description": "Team quotations accessible to authenticated team members"
+    },
+    "/showroom/config": {
+      "schema": "ShowroomConfig",
+      "description": "Showroom details and terms"
+    }
+  }
+}

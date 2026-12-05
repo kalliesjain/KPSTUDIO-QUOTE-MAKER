@@ -1,0 +1,6 @@
+{
+  "name": "KP Studio Quotation Builder",
+  "description": "Quotation generator and GROHE product catalog search tool for KP Studio showroom, Surat",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

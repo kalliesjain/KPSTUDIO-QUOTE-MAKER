@@ -1,0 +1,161 @@
+export type PipelineStatus = 'Draft' | 'Hot Lead' | 'Warm Lead' | 'Cold Lead' | 'Won' | 'Lost';
+
+export interface GroheProduct {
+  skuCode: string;
+  description: string;
+  designGroup: string;
+  brand?: string; // e.g. 'GROHE' | 'American Standard'
+  priceSegment?: string; // e.g. G2, G3, G4, G5, G7, AS
+  mrp: number;
+  dp: number;
+  status?: string; // 'Active' | 'Pruned' | 'Pruning'
+  countryOfOrigin?: string;
+  productType?: string;
+  productTypeGroup?: string;
+  finish?: string;
+  imageUrl?: string;
+  features?: string[];
+  uploadedBy?: string;
+  updatedAt?: string;
+}
+
+export interface PdfExportOptions {
+  showMrpColumn: boolean;
+  showDiscountColumn: boolean;
+  showPriceSegmentColumn: boolean;
+  showSerialNumberColumn: boolean;
+  showSkuCodeColumn?: boolean;
+  showImageColumn?: boolean;
+  showCountryOfOriginColumn?: boolean;
+  showDesignCollection?: boolean;
+  showStatusColumn?: boolean;
+  includeCompanyHeaderFooter: boolean;
+  includeGrandTotalRow: boolean;
+  templateLayout?: 'master_template' | 'standard';
+  orientation?: 'landscape' | 'portrait';
+}
+
+export interface QuoteItem {
+  id: string;
+  product: GroheProduct;
+  quantity: number;
+  customDiscountPercent?: number; // Override default quote discount
+  unitPriceOverride?: number; // Custom unit price if applied
+  roomZone?: string; // e.g., "Master Bath", "Guest Bathroom", "Powder Room", "Kitchen"
+  notes?: string;
+}
+
+export interface QuoteSection {
+  id: string;
+  name: string; // e.g. "Master Bathroom", "Guest Bathroom", "Powder Room", "Kids Bathroom"
+  items: QuoteItem[];
+}
+
+export interface CustomerDetails {
+  name: string;
+  phone: string;
+  email?: string;
+  projectAddress?: string;
+  architectName?: string;
+  city?: string;
+}
+
+export interface ShowroomLogos {
+  headerCompany?: string; // Top-Right: KP Studio (or custom showroom logo)
+  headerGrohe?: string;   // Top-Right: GROHE brand logo
+  footerLixil?: string;   // Footer Left: LIXIL / American Standard / GROHE / INAX
+  footerQutone?: string;  // Footer Center-Left: QUTONE
+  footerCarysil?: string; // Footer Center-Right: CARYSIL
+  footerAddress?: string; // Footer Right: KP Studio Address Block
+}
+
+export interface ShowroomInfo {
+  name: string;
+  tagline: string;
+  address: string;
+  city: string;
+  phone: string;
+  email: string;
+  gstin?: string;
+  termsAndConditions: string[];
+  customLogos?: ShowroomLogos;
+}
+
+export interface QuoteVersionRecord {
+  version: number; // e.g. 1, 2, 3
+  savedAt: string;
+  savedBy?: string;
+  savedByEmail?: string;
+  totalAmount: number;
+  totalMrp?: number;
+  totalSavings?: number;
+  overallSavingsPercent?: string | number;
+  itemCount: number;
+  notes?: string;
+  customerSnapshot?: CustomerDetails;
+  sectionsSnapshot: QuoteSection[];
+  itemsSnapshot?: QuoteItem[]; // for backward compatibility
+  defaultDiscountPercent?: number;
+  extraLumpSumDiscount?: number;
+  taxRatePercent?: number;
+  taxType?: 'inclusive' | 'exclusive' | 'none';
+  quoteSnapshot?: Quotation; // full object snapshot
+}
+
+export interface Quotation {
+  id: string;
+  quoteNumber: string;
+  version: number; // Current version, defaults to 1
+  originalQuoteId?: string; // Link to root quote if revised
+  versionHistory?: QuoteVersionRecord[]; // Array of archived versions (v1, v2, v3...)
+  createdAt: string;
+  updatedAt: string;
+  validityDays: number;
+  salesExecutive: string;
+  userId?: string;
+  userEmail?: string;
+  customer: CustomerDetails;
+  sections: QuoteSection[]; // Organized by bathroom sections
+  items?: QuoteItem[]; // Legacy flat items support
+  defaultDiscountPercent: number; // e.g. 35% or custom
+  extraLumpSumDiscount: number;
+  taxRatePercent: number; // 18% GST typical for sanitaryware in India
+  taxType: 'inclusive' | 'exclusive' | 'none';
+  notes?: string;
+  status: 'draft' | 'shared' | 'confirmed' | 'archived';
+  pipelineStatus?: PipelineStatus; // 'Draft' | 'Hot Lead' | 'Warm Lead' | 'Cold Lead' | 'Won' | 'Lost'
+  archived?: boolean; // When true, moved to safe archive view
+}
+
+export interface SavedQuoteSummary {
+  id: string;
+  quoteNumber: string;
+  version: number;
+  totalVersions: number;
+  customerName: string;
+  customerPhone: string;
+  totalAmount: number;
+  totalMrp: number;
+  itemCount: number;
+  createdAt: string;
+  updatedAt: string;
+  salesExecutive: string;
+  userId?: string;
+  userEmail?: string;
+  status: 'draft' | 'shared' | 'confirmed' | 'archived';
+  pipelineStatus?: PipelineStatus;
+  archived?: boolean;
+  versionHistory?: QuoteVersionRecord[];
+}
+
+export interface TeamUserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: 'admin' | 'sales_executive' | 'manager';
+  status: 'active' | 'pending' | 'disabled';
+  createdAt: string;
+  approvedAt?: string;
+  approvedBy?: string;
+}
+

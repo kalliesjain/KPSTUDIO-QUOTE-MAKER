@@ -1,0 +1,41 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Helper function to check if user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    // Team user profiles: Authenticated users can read team list and update profiles (self or admin approvals)
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+
+    
+    // Products catalog: Read and write for product sync and catalog exploration
+    match /products/{productId} {
+      allow read: if true;
+      allow write: if true;
+    }
+
+    // Isolated product specification photos: on-demand lazy loading for zero catalog bloat
+    match /productPhotos/{photoId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+    
+    // Quotations: Logged-in team members can read all team quotes, and create/update/delete quotations
+    match /quotations/{quotationId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+    
+    // Showroom settings: Authenticated team members can read and update
+    match /showroom/{docId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+  }
+}
