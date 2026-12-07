@@ -17,7 +17,6 @@ import {
   Bath, 
   Plus,
   History,
-  Eye,
   MessageSquarePlus,
   BellRing
 } from 'lucide-react';
@@ -25,7 +24,6 @@ import { Quotation, QuoteSection, QuoteItem, GroheProduct, ShowroomInfo, PdfExpo
 
 import { exportQuotationToPdf } from '../services/pdfExport';
 import { exportQuotationToExcel } from '../services/excelExport';
-import { getActiveTemplateLogos } from '../services/templateLogos';
 import { BathroomSectionCard } from './BathroomSectionCard';
 import { QuoteVersionHistoryModal } from './QuoteVersionHistoryModal';
 import { PipelineStatusSelector } from './PipelineStatusSelector';
@@ -83,6 +81,9 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   const [pdfOptions, setPdfOptions] = useState<PdfExportOptions>({
     showMrpColumn: true,
     showDiscountColumn: true,
+    showTotalMrpColumn: true,
+    showQuantityColumn: true,
+    showOfferPriceColumn: true,
     showPriceSegmentColumn: true,
     showSerialNumberColumn: true,
     showSkuCodeColumn: true,
@@ -544,125 +545,162 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
             </div>
 
             <div className="p-5 space-y-4">
-              {/* Template Feature Highlights Banner */}
-              <div className="bg-[#F0F7FF] border border-[#BFDBFE] rounded-lg p-3 text-xs text-[#1E3A5F] space-y-1.5">
-                <div className="font-bold flex items-center justify-between">
-                  <span>Layout Specification:</span>
-                  <span className="bg-[#1E3A5F] text-white text-[9px] px-2 py-0.5 rounded font-mono">GROHE MASTER TEMPLATE</span>
-                </div>
-                <ul className="text-[11px] text-[#334155] space-y-1 list-disc list-inside">
-                  <li><strong>Header:</strong> KP Studio &amp; GROHE logos side-by-side with customer &amp; project details</li>
-                  <li><strong>Subheader:</strong> "Bathroom option -I", "-II", etc. with quote date</li>
-                  <li><strong>Table:</strong> S/R | SKU CODE | IMAGE | DESCRIPTION | MRP | QTY | TOTAL | DIS% | OFFER PRICE</li>
-                  <li><strong>Subtotal:</strong> Individual TOTAL row per bathroom section + Grand Total at end</li>
-                  <li><strong>Footer:</strong> LIXIL, QUTONE, CARYSIL brand logos &amp; KP Studio address block</li>
-                </ul>
-              </div>
-
-              {/* Direct Link to Pre-Generated Master Template Test PDF */}
-              <div className="flex items-center justify-between p-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-xs">
-                <div>
-                  <span className="font-semibold text-[#0F172A] block">Test Master Template PDF</span>
-                  <span className="text-[11px] text-[#64748B]">Pre-rendered with 2 bathroom sections (Master &amp; Guest Bath)</span>
-                </div>
-                <a
-                  href="/test_grohe_selection_sheet.pdf"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-1.5 bg-[#0F213F] hover:bg-[#1E3A5F] text-white font-semibold rounded text-xs transition-colors flex items-center space-x-1"
+              {/* Quick Presets */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#6B6864] mr-1">
+                  Presets:
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPdfOptions(p => ({
+                      ...p,
+                      showSerialNumberColumn: true,
+                      showSkuCodeColumn: true,
+                      showImageColumn: true,
+                      showMrpColumn: true,
+                      showQuantityColumn: true,
+                      showTotalMrpColumn: true,
+                      showDiscountColumn: true,
+                      showOfferPriceColumn: true,
+                      includeGrandTotalRow: true
+                    }))
+                  }
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[#EBF1F7] hover:bg-[#D5E4F3] text-[#1E3A5F] border border-[#CBDDF0] cursor-pointer"
                 >
-                  <Eye className="w-3.5 h-3.5 mr-1" />
-                  <span>View Test PDF</span>
-                </a>
+                  Full Quote
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPdfOptions(p => ({
+                      ...p,
+                      showSerialNumberColumn: true,
+                      showSkuCodeColumn: true,
+                      showImageColumn: true,
+                      showMrpColumn: true,
+                      showQuantityColumn: true,
+                      showTotalMrpColumn: false,
+                      showDiscountColumn: false,
+                      showOfferPriceColumn: true,
+                      includeGrandTotalRow: true
+                    }))
+                  }
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[#FDF6E9] hover:bg-[#FAECD2] text-[#8C6225] border border-[#F2DCB3] cursor-pointer"
+                >
+                  Hide Discounts
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPdfOptions(p => ({
+                      ...p,
+                      showSerialNumberColumn: true,
+                      showSkuCodeColumn: false,
+                      showImageColumn: true,
+                      showMrpColumn: true,
+                      showQuantityColumn: true,
+                      showTotalMrpColumn: false,
+                      showDiscountColumn: false,
+                      showOfferPriceColumn: true,
+                      includeGrandTotalRow: true
+                    }))
+                  }
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[#FAFAF9] hover:bg-[#F0EFEA] text-[#1C1B1A] border border-[#E7E5E2] cursor-pointer"
+                >
+                  Hide SKU &amp; Discounts
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPdfOptions(p => ({
+                      ...p,
+                      showSerialNumberColumn: true,
+                      showSkuCodeColumn: true,
+                      showImageColumn: true,
+                      showMrpColumn: false,
+                      showQuantityColumn: true,
+                      showTotalMrpColumn: false,
+                      showDiscountColumn: false,
+                      showOfferPriceColumn: false,
+                      includeGrandTotalRow: false
+                    }))
+                  }
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[#FAFAF9] hover:bg-[#F0EFEA] text-[#6B6864] border border-[#E7E5E2] cursor-pointer"
+                >
+                  Spec Sheet (No Prices)
+                </button>
               </div>
 
-              {/* Active Logos Live Visual Verification */}
-              {(() => {
-                const activeLogos = getActiveTemplateLogos(showroom);
-                return (
-                  <div className="bg-[#FAFAF9] border border-[#E7E5E2] rounded-lg p-3 space-y-2">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-semibold text-[#1C1B1A]">Active Branding &amp; Master Logos:</span>
-                      <span className="text-[#6B6864] text-[10px]">Configurable in Showroom Settings</span>
-                    </div>
-                    <div className="flex items-center gap-2 bg-white p-2 rounded-md border border-[#E2E8F0] overflow-x-auto">
-                      <div className="h-9 px-2 bg-[#FAFAF9] rounded flex items-center shrink-0 border border-[#F1F5F9]" title="Header KP Studio Logo">
-                        <img src={activeLogos.headerCompany} alt="KP Studio Logo" className="h-7 max-w-[85px] object-contain" />
-                      </div>
-                      <div className="h-9 px-2 bg-[#FAFAF9] rounded flex items-center shrink-0 border border-[#F1F5F9]" title="Header GROHE Logo">
-                        <img src={activeLogos.headerGrohe} alt="GROHE Logo" className="h-7 max-w-[85px] object-contain" />
-                      </div>
-                      <div className="h-9 px-2 bg-[#FAFAF9] rounded flex items-center shrink-0 border border-[#F1F5F9]" title="Footer LIXIL Logo">
-                        <img src={activeLogos.footerLixil} alt="LIXIL Logo" className="h-6 max-w-[85px] object-contain" />
-                      </div>
-                      <div className="h-9 px-2 bg-[#FAFAF9] rounded flex items-center shrink-0 border border-[#F1F5F9]" title="Footer Qutone Logo">
-                        <img src={activeLogos.footerQutone} alt="Qutone Logo" className="h-5 max-w-[70px] object-contain" />
-                      </div>
-                      <div className="h-9 px-2 bg-[#FAFAF9] rounded flex items-center shrink-0 border border-[#F1F5F9]" title="Footer Carysil Logo">
-                        <img src={activeLogos.footerCarysil} alt="Carysil Logo" className="h-5 max-w-[70px] object-contain" />
-                      </div>
-                      <div className="h-9 px-2 bg-[#FAFAF9] rounded flex items-center shrink-0 border border-[#F1F5F9]" title="Footer KP Studio Address">
-                        <img src={activeLogos.footerAddress} alt="KP Studio Address" className="h-6 max-w-[100px] object-contain" />
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              <div className="space-y-3 max-h-[40vh] overflow-y-auto pr-1">
-                {/* Column Visibility Group */}
-                <div className="space-y-2.5 bg-[#FAFAF9] p-3 rounded-lg border border-[#E7E5E2] text-xs">
-                  <div className="text-[11px] font-semibold text-[#1E3A5F] uppercase tracking-wider">
-                    Table Options
-                  </div>
-
-                  <label className="flex items-center space-x-2.5 cursor-pointer font-medium text-[#1C1B1A]">
-                    <input
-                      type="checkbox"
-                      checked={pdfOptions.showSkuCodeColumn !== false}
-                      onChange={(e) => setPdfOptions(p => ({ ...p, showSkuCodeColumn: e.target.checked }))}
-                      className="w-4 h-4 rounded text-[#1E3A5F] focus:ring-[#1E3A5F] border-[#E7E5E2]"
-                    />
-                    <span>Show SKU Code column (uncheck to hide SKU codes for clients)</span>
-                  </label>
-
-                  <label className="flex items-center space-x-2.5 cursor-pointer font-medium text-[#1C1B1A]">
-                    <input
-                      type="checkbox"
-                      checked={pdfOptions.showImageColumn !== false}
-                      onChange={(e) => setPdfOptions(p => ({ ...p, showImageColumn: e.target.checked }))}
-                      className="w-4 h-4 rounded text-[#1E3A5F] focus:ring-[#1E3A5F] border-[#E7E5E2]"
-                    />
-                    <span>Include Product Photos in IMAGE column (High-Res 2x enlarged)</span>
-                  </label>
-
-                  <label className="flex items-center space-x-2.5 cursor-pointer font-medium text-[#1C1B1A]">
-                    <input
-                      type="checkbox"
-                      checked={pdfOptions.includeCompanyHeaderFooter}
-                      onChange={(e) => setPdfOptions(p => ({ ...p, includeCompanyHeaderFooter: e.target.checked }))}
-                      className="w-4 h-4 rounded text-[#1E3A5F] focus:ring-[#1E3A5F] border-[#E7E5E2]"
-                    />
-                    <span>Include 6 Template Logos (Header &amp; 4 Footer Partner Logos)</span>
-                  </label>
-
-                  <label className="flex items-center space-x-2.5 cursor-pointer font-medium text-[#1C1B1A]">
-                    <input
-                      type="checkbox"
-                      checked={pdfOptions.includeGrandTotalRow}
-                      onChange={(e) => setPdfOptions(p => ({ ...p, includeGrandTotalRow: e.target.checked }))}
-                      className="w-4 h-4 rounded text-[#1E3A5F] focus:ring-[#1E3A5F] border-[#E7E5E2]"
-                    />
-                    <span>Include Overall Grand Total Summary across all bathroom options</span>
-                  </label>
+              {/* Column Visibility Grid */}
+              <div className="bg-[#FAFAF9] p-3.5 rounded-xl border border-[#E7E5E2] text-xs space-y-2.5">
+                <div className="text-[11px] font-semibold text-[#1E3A5F] uppercase tracking-wider">
+                  Columns to Display in PDF
                 </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {[
+                    { key: 'showSerialNumberColumn', label: 'Serial # (S/R)' },
+                    { key: 'showSkuCodeColumn', label: 'SKU Code' },
+                    { key: 'showImageColumn', label: 'Product Image' },
+                    { key: 'showMrpColumn', label: 'Unit MRP' },
+                    { key: 'showQuantityColumn', label: 'Quantity (QTY)' },
+                    { key: 'showTotalMrpColumn', label: 'Total MRP' },
+                    { key: 'showDiscountColumn', label: 'Discount % (DIS%)' },
+                    { key: 'showOfferPriceColumn', label: 'Offer Price' }
+                  ].map((item) => (
+                    <label
+                      key={item.key}
+                      className="flex items-center space-x-2 cursor-pointer font-medium text-[#1C1B1A]"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={(pdfOptions as any)[item.key] !== false}
+                        onChange={(e) =>
+                          setPdfOptions(p => ({ ...p, [item.key]: e.target.checked }))
+                        }
+                        className="w-4 h-4 rounded text-[#1E3A5F] focus:ring-[#1E3A5F] border-[#E7E5E2]"
+                      />
+                      <span>{item.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {/* Branding & Summary Options */}
+              <div className="bg-[#FAFAF9] p-3.5 rounded-xl border border-[#E7E5E2] text-xs space-y-2">
+                <div className="text-[11px] font-semibold text-[#1E3A5F] uppercase tracking-wider">
+                  Layout &amp; Summary
+                </div>
+                <label className="flex items-center space-x-2.5 cursor-pointer font-medium text-[#1C1B1A]">
+                  <input
+                    type="checkbox"
+                    checked={pdfOptions.includeCompanyHeaderFooter}
+                    onChange={(e) =>
+                      setPdfOptions(p => ({ ...p, includeCompanyHeaderFooter: e.target.checked }))
+                    }
+                    className="w-4 h-4 rounded text-[#1E3A5F] focus:ring-[#1E3A5F] border-[#E7E5E2]"
+                  />
+                  <span>Include Showroom Header &amp; Partner Footer Logos</span>
+                </label>
+
+                <label className="flex items-center space-x-2.5 cursor-pointer font-medium text-[#1C1B1A]">
+                  <input
+                    type="checkbox"
+                    checked={pdfOptions.includeGrandTotalRow}
+                    onChange={(e) =>
+                      setPdfOptions(p => ({ ...p, includeGrandTotalRow: e.target.checked }))
+                    }
+                    className="w-4 h-4 rounded text-[#1E3A5F] focus:ring-[#1E3A5F] border-[#E7E5E2]"
+                  />
+                  <span>Include Overall Grand Total Summary</span>
+                </label>
               </div>
 
               <div className="flex items-center justify-end space-x-2 pt-2 border-t border-[#E7E5E2]">
                 <button
                   type="button"
                   onClick={() => setShowPdfModal(false)}
-                  className="px-3.5 py-1.5 bg-white border border-[#E7E5E2] hover:bg-[#FAFAF9] text-[#6B6864] font-semibold rounded-lg text-xs transition-colors"
+                  className="px-3.5 py-1.5 bg-white border border-[#E7E5E2] hover:bg-[#FAFAF9] text-[#6B6864] font-semibold rounded-lg text-xs transition-colors cursor-pointer"
                 >
                   Close
                 </button>
@@ -673,7 +711,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                   className="px-4 py-1.5 bg-[#1E3A5F] hover:bg-[#162D4A] disabled:opacity-50 text-white font-semibold rounded-lg text-xs shadow-xs flex items-center space-x-1.5 cursor-pointer transition-colors"
                 >
                   <Download className={`w-3.5 h-3.5 ${isExportingPdf ? 'animate-bounce' : ''}`} />
-                  <span>{isExportingPdf ? 'Generating Master PDF...' : 'Download Current Quote PDF'}</span>
+                  <span>{isExportingPdf ? 'Generating PDF...' : 'Download PDF'}</span>
                 </button>
               </div>
             </div>

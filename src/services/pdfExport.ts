@@ -306,6 +306,9 @@ export async function generateMasterTemplatePdf(
   const opts: PdfExportOptions = {
     showMrpColumn: true,
     showDiscountColumn: true,
+    showTotalMrpColumn: true,
+    showQuantityColumn: true,
+    showOfferPriceColumn: true,
     showPriceSegmentColumn: true,
     showSerialNumberColumn: true,
     showSkuCodeColumn: true,
@@ -315,8 +318,8 @@ export async function generateMasterTemplatePdf(
     ...(options || {})
   };
 
-  const showSkuCol = opts.showSkuCodeColumn !== false;
   const showImageCol = opts.showImageColumn !== false;
+  const showOfferCol = opts.showOfferPriceColumn !== false;
   const includeLogos = opts.includeCompanyHeaderFooter !== false;
   const loadedImages = showImageCol ? await preloadQuoteImages(quote) : new Map<string, string>();
 
@@ -339,62 +342,57 @@ export async function generateMasterTemplatePdf(
   const validSections = quote.sections.filter(s => (s.items && s.items.length > 0) || quote.sections.length === 1);
   const sectionsToRender = validSections.length > 0 ? validSections : quote.sections;
 
-  // Table Column Definitions matching master template:
-  // Total width: 273mm
-  // If SKU shown (9 cols): S/R (10) | SKU CODE (26) | IMAGE (28) | DESCRIPTION (97) | MRP (22) | QTY (12) | TOTAL (24) | DIS% (16) | OFFER PRICE (38) = 273mm
-  // If SKU hidden (8 cols): S/R (10) | IMAGE (30) | DESCRIPTION (115) | MRP (24) | QTY (12) | TOTAL (26) | DIS% (16) | OFFER PRICE (40) = 273mm
-  const colWidths = showSkuCol
-    ? {
-        sr: 10,
-        sku: 26,
-        image: 28,
-        desc: 97,
-        mrp: 22,
-        qty: 12,
-        total: 24,
-        dis: 16,
-        offer: 38
-      }
-    : {
-        sr: 10,
-        image: 30,
-        desc: 115,
-        mrp: 24,
-        qty: 12,
-        total: 26,
-        dis: 16,
-        offer: 40
-      };
+  // Build active columns dynamically based on user options while preserving full 273mm table width
+  interface PdfColumnDef {
+    key: 'sr' | 'sku' | 'image' | 'desc' | 'mrp' | 'qty' | 'totalMrp' | 'disc' | 'offer';
+    header: string;
+    width: number;
+    halign: 'left' | 'center' | 'right';
+    fontStyle?: 'bold' | 'normal';
+  }
 
-  const headRow = showSkuCol
-    ? ['S/R', 'SKU CODE', 'IMAGE', 'DESCRIPTION', 'MRP', 'QTY', 'TOTAL', 'DIS%', 'OFFER PRICE']
-    : ['S/R', 'IMAGE', 'DESCRIPTION', 'MRP', 'QTY', 'TOTAL', 'DIS%', 'OFFER PRICE'];
+  const activeCols: PdfColumnDef[] = [];
+  if (opts.showSerialNumberColumn !== false) {
+    activeCols.push({ key: 'sr', header: 'S/R', width: 10, halign: 'center', fontStyle: 'bold' });
+  }
+  if (opts.showSkuCodeColumn !== false) {
+    activeCols.push({ key: 'sku', header: 'SKU CODE', width: 26, halign: 'center', fontStyle: 'bold' });
+  }
+  if (showImageCol) {
+    activeCols.push({ key: 'image', header: 'IMAGE', width: 28, halign: 'center' });
+  }
+  const descCol: PdfColumnDef = { key: 'desc', header: 'DESCRIPTION', width: 0, halign: 'left' };
+  activeCols.push(descCol);
+  if (opts.showMrpColumn !== false) {
+    activeCols.push({ key: 'mrp', header: 'MRP', width: 22, halign: 'right' });
+  }
+  if (opts.showQuantityColumn !== false) {
+    activeCols.push({ key: 'qty', header: 'QTY', width: 12, halign: 'center', fontStyle: 'bold' });
+  }
+  if (opts.showTotalMrpColumn !== false) {
+    activeCols.push({ key: 'totalMrp', header: 'TOTAL', width: 24, halign: 'right' });
+  }
+  if (opts.showDiscountColumn !== false) {
+    activeCols.push({ key: 'disc', header: 'DIS%', width: 16, halign: 'center' });
+  }
+  if (showOfferCol) {
+    activeCols.push({ key: 'offer', header: 'OFFER PRICE', width: 38, halign: 'right', fontStyle: 'bold' });
+  }
 
-  const imageColIdx = showSkuCol ? 2 : 1;
-  const totalColSpan = showSkuCol ? 8 : 7;
+  const fixedWidth = activeCols.reduce((sum, c) => sum + c.width, 0);
+  descCol.width = Math.max(45, printableWidth - fixedWidth);
 
-  const columnStyles: Record<number, any> = showSkuCol
-    ? {
-        0: { cellWidth: colWidths.sr, halign: 'center', fontStyle: 'bold' },
-        1: { cellWidth: (colWidths as any).sku, halign: 'center', fontStyle: 'bold' },
-        2: { cellWidth: colWidths.image, halign: 'center' },
-        3: { cellWidth: colWidths.desc, halign: 'left' },
-        4: { cellWidth: colWidths.mrp, halign: 'right' },
-        5: { cellWidth: colWidths.qty, halign: 'center', fontStyle: 'bold' },
-        6: { cellWidth: colWidths.total, halign: 'right' },
-        7: { cellWidth: colWidths.dis, halign: 'center' },
-        8: { cellWidth: colWidths.offer, halign: 'right', fontStyle: 'bold' }
-      }
-    : {
-        0: { cellWidth: colWidths.sr, halign: 'center', fontStyle: 'bold' },
-        1: { cellWidth: colWidths.image, halign: 'center' },
-        2: { cellWidth: colWidths.desc, halign: 'left' },
-        3: { cellWidth: colWidths.mrp, halign: 'right' },
-        4: { cellWidth: colWidths.qty, halign: 'center', fontStyle: 'bold' },
-        5: { cellWidth: colWidths.total, halign: 'right' },
-        6: { cellWidth: colWidths.dis, halign: 'center' },
-        7: { cellWidth: colWidths.offer, halign: 'right', fontStyle: 'bold' }
-      };
+  const headRow = activeCols.map(c => c.header);
+  const imageColIdx = activeCols.findIndex(c => c.key === 'image');
+
+  const columnStyles: Record<number, any> = {};
+  activeCols.forEach((col, idx) => {
+    columnStyles[idx] = {
+      cellWidth: col.width,
+      halign: col.halign,
+      ...(col.fontStyle ? { fontStyle: col.fontStyle } : {})
+    };
+  });
 
   // Render Each Bathroom Section on its own page
   sectionsToRender.forEach((section, sIdx) => {
@@ -405,7 +403,7 @@ export async function generateMasterTemplatePdf(
     // Calculate Section Subtotals
     const secTotals = calculateSectionTotals(section, quote.defaultDiscountPercent);
 
-    // Build Table Body
+    // Build Table Body dynamically from activeCols
     const tableBody = (section.items || []).map((item, itemIdx) => {
       const sr = `${itemIdx + 1}`;
       const sku = item.product.skuCode;
@@ -417,39 +415,76 @@ export async function generateMasterTemplatePdf(
       const unitOffer = item.unitPriceOverride !== undefined ? item.unitPriceOverride : Math.round(mrpVal * (1 - disc / 100));
       const lineOffer = unitOffer * qty;
 
-      if (showSkuCol) {
-        return [
-          sr,
-          sku,
-          '', // Handled in didDrawCell
-          desc,
-          mrpVal > 0 ? mrpVal.toLocaleString('en-IN') : '-',
-          `${qty}`,
-          totalMrp > 0 ? totalMrp.toLocaleString('en-IN') : '-',
-          `${disc}%`,
-          lineOffer.toLocaleString('en-IN')
-        ];
-      } else {
-        return [
-          sr,
-          '', // Handled in didDrawCell
-          desc,
-          mrpVal > 0 ? mrpVal.toLocaleString('en-IN') : '-',
-          `${qty}`,
-          totalMrp > 0 ? totalMrp.toLocaleString('en-IN') : '-',
-          `${disc}%`,
-          lineOffer.toLocaleString('en-IN')
-        ];
-      }
+      return activeCols.map((col) => {
+        switch (col.key) {
+          case 'sr': return sr;
+          case 'sku': return sku;
+          case 'image': return ''; // Handled in didDrawCell
+          case 'desc': return desc;
+          case 'mrp': return mrpVal > 0 ? mrpVal.toLocaleString('en-IN') : '-';
+          case 'qty': return `${qty}`;
+          case 'totalMrp': return totalMrp > 0 ? totalMrp.toLocaleString('en-IN') : '-';
+          case 'disc': return `${disc}%`;
+          case 'offer': return lineOffer.toLocaleString('en-IN');
+        }
+      });
     });
 
     if (tableBody.length === 0) {
       tableBody.push(
-        showSkuCol
-          ? ['1', '-', '', 'No products specified in this bathroom option yet', '-', '0', '-', '-', '0']
-          : ['1', '', 'No products specified in this bathroom option yet', '-', '0', '-', '-', '0']
+        activeCols.map((col) => {
+          if (col.key === 'sr') return '1';
+          if (col.key === 'desc') return 'No products specified in this bathroom option yet';
+          if (col.key === 'qty' || col.key === 'offer') return '0';
+          if (col.key === 'image') return '';
+          return '-';
+        })
       );
     }
+
+    const footRows = showOfferCol
+      ? [
+          activeCols.length > 1
+            ? [
+                {
+                  content: 'TOTAL',
+                  colSpan: activeCols.length - 1,
+                  styles: {
+                    halign: 'right' as const,
+                    fontStyle: 'bold' as const,
+                    fontSize: 8.5,
+                    fillColor: [248, 250, 252] as [number, number, number],
+                    textColor: [15, 23, 42] as [number, number, number],
+                    cellPadding: 2
+                  }
+                },
+                {
+                  content: `Rs. ${Math.round(secTotals.totalOffer).toLocaleString('en-IN')}`,
+                  styles: {
+                    halign: 'right' as const,
+                    fontStyle: 'bold' as const,
+                    fontSize: 9,
+                    fillColor: [248, 250, 252] as [number, number, number],
+                    textColor: [15, 23, 42] as [number, number, number],
+                    cellPadding: 2
+                  }
+                }
+              ]
+            : [
+                {
+                  content: `TOTAL: Rs. ${Math.round(secTotals.totalOffer).toLocaleString('en-IN')}`,
+                  styles: {
+                    halign: 'right' as const,
+                    fontStyle: 'bold' as const,
+                    fontSize: 9,
+                    fillColor: [248, 250, 252] as [number, number, number],
+                    textColor: [15, 23, 42] as [number, number, number],
+                    cellPadding: 2
+                  }
+                }
+              ]
+        ]
+      : undefined;
 
     // AutoTable for Bathroom Section
     autoTable(doc, {
@@ -457,33 +492,7 @@ export async function generateMasterTemplatePdf(
       margin: { top: 43.5, left: margin, right: margin, bottom: 30 },
       head: [headRow],
       body: tableBody,
-      foot: [
-        [
-          {
-            content: 'TOTAL',
-            colSpan: totalColSpan,
-            styles: {
-              halign: 'right',
-              fontStyle: 'bold',
-              fontSize: 8.5,
-              fillColor: [248, 250, 252],
-              textColor: [15, 23, 42],
-              cellPadding: 2
-            }
-          },
-          {
-            content: `Rs. ${Math.round(secTotals.totalOffer).toLocaleString('en-IN')}`,
-            styles: {
-              halign: 'right',
-              fontStyle: 'bold',
-              fontSize: 9,
-              fillColor: [248, 250, 252],
-              textColor: [15, 23, 42],
-              cellPadding: 2
-            }
-          }
-        ]
-      ],
+      ...(footRows ? { foot: footRows } : {}),
       theme: 'grid',
       styles: {
         lineColor: [203, 213, 225], // slate-300 clean grid borders
@@ -517,7 +526,7 @@ export async function generateMasterTemplatePdf(
         if (!item) return;
 
         // Custom render Image column (actual photo enlarged roughly double or neutral placeholder)
-        if (showImageCol && data.column.index === imageColIdx) {
+        if (showImageCol && imageColIdx >= 0 && data.column.index === imageColIdx) {
           const sku = item.product.skuCode;
           const imgData = loadedImages.get(sku);
           if (imgData) {
@@ -550,8 +559,8 @@ export async function generateMasterTemplatePdf(
   // Calculate Overall Grand Totals
   const grandTotals = calculateQuoteTotals(quote);
 
-  // If there are multiple bathroom sections (2+), render Grand Total Summary
-  if (sectionsToRender.length > 1 && opts.includeGrandTotalRow !== false) {
+  // If there are multiple bathroom sections (2+) and prices are shown, render Grand Total Summary
+  if (sectionsToRender.length > 1 && opts.includeGrandTotalRow !== false && showOfferCol) {
     // Check if space remains on the last page before footer (need ~45mm)
     // @ts-ignore
     const lastFinalY = doc.lastAutoTable?.finalY || 100;

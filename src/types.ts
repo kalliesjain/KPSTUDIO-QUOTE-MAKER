@@ -43,6 +43,9 @@ export interface GroheProduct {
 export interface PdfExportOptions {
   showMrpColumn: boolean;
   showDiscountColumn: boolean;
+  showTotalMrpColumn?: boolean;
+  showQuantityColumn?: boolean;
+  showOfferPriceColumn?: boolean;
   showPriceSegmentColumn: boolean;
   showSerialNumberColumn: boolean;
   showSkuCodeColumn?: boolean;
