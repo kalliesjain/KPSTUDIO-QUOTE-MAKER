@@ -26,7 +26,7 @@ import {
   getShowroomInfoFromFirestore,
   syncProductsDeltaFromFirestore
 } from './services/firestoreService';
-import { setFirestoreProductsCache, cleanupStorageQuota } from './services/productStorage';
+import { setFirestoreProductsCache, cleanupStorageQuota, setCatalogSyncState } from './services/productStorage';
 import { normalizeQuote, getAllQuoteItems } from './utils/quoteUtils';
 import { useAuth } from './context/AuthContext';
 
@@ -50,9 +50,20 @@ export function App() {
   // Sync Showroom config & incremental product catalog delta when user logs in
   useEffect(() => {
     if (currentUser) {
+      setCatalogSyncState('syncing');
       syncProductsDeltaFromFirestore((cloudProducts) => {
         setFirestoreProductsCache(cloudProducts);
-      }).catch((e) => console.warn('Catalog delta sync warning:', e));
+        if (cloudProducts.length > 0) {
+          setCatalogSyncState('ready');
+        }
+      })
+        .then((res) => {
+          setCatalogSyncState(res.mode === 'quota' ? 'quota_exceeded' : 'ready');
+        })
+        .catch((e) => {
+          console.warn('Catalog delta sync warning:', e);
+          setCatalogSyncState('error');
+        });
 
       getShowroomInfoFromFirestore().then((cloudInfo) => {
         if (cloudInfo && cloudInfo.name) {

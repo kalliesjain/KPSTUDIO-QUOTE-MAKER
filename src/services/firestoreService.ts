@@ -118,7 +118,7 @@ export function clearCatalogLastSyncIso(): void {
 export async function syncProductsDeltaFromFirestore(
   onCatalogReady: (products: GroheProduct[]) => void,
   forceFull: boolean = false
-): Promise<{ syncedCount: number; mode: 'delta' | 'full' | 'cache' }> {
+): Promise<{ syncedCount: number; mode: 'delta' | 'full' | 'cache' | 'quota' }> {
   const localCached = await loadCatalogFromIndexedDb();
   if (localCached.length > 0) {
     cachedFirestoreProducts = localCached;
@@ -126,7 +126,7 @@ export async function syncProductsDeltaFromFirestore(
   }
 
   if (isCloudQuotaExceeded()) {
-    return { syncedCount: localCached.length, mode: 'cache' };
+    return { syncedCount: localCached.length, mode: localCached.length > 0 ? 'cache' : 'quota' };
   }
 
   const lastSyncIso = forceFull ? null : getCatalogLastSyncIso();
@@ -199,6 +199,7 @@ export async function syncProductsDeltaFromFirestore(
     if (isFirestoreQuotaExceededError(err)) {
       markCloudQuotaExceeded();
       console.warn('[Cloud Quota Notice] Catalog delta sync deferred: Firestore daily quota reached.');
+      return { syncedCount: localCached.length, mode: localCached.length > 0 ? 'cache' : 'quota' };
     } else {
       console.warn('Catalog delta sync warning:', err);
     }

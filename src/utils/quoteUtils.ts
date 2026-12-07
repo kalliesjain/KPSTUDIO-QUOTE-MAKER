@@ -48,7 +48,7 @@ export function normalizeQuote(raw: any): Quotation {
     createdAt: raw.createdAt || new Date().toISOString(),
     updatedAt: raw.updatedAt || raw.createdAt || new Date().toISOString(),
     validityDays: raw.validityDays || 15,
-    salesExecutive: raw.salesExecutive || 'Showroom Manager',
+    salesExecutive: typeof raw.salesExecutive === 'string' ? raw.salesExecutive : '',
     userId: raw.userId || '',
     userEmail: raw.userEmail || '',
     customer: {
@@ -165,7 +165,7 @@ export function createDefaultQuotation(): Quotation {
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     validityDays: 15,
-    salesExecutive: 'Showroom Manager',
+    salesExecutive: '',
     customer: {
       name: '',
       phone: '',

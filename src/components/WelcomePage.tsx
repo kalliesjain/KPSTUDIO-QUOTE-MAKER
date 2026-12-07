@@ -12,7 +12,8 @@ import {
   Archive,
   BellRing,
   MessageSquarePlus,
-  Phone
+  Phone,
+  RefreshCw
 } from 'lucide-react';
 
 import { SavedQuoteSummary, ShowroomInfo, PipelineStatus, FollowUpChannel, FollowUpEntry } from '../types';
@@ -26,9 +27,18 @@ import {
   subscribeToQuotations,
   updateQuotationPipelineStatusInFirestore,
   archiveQuotationInFirestore,
-  addFollowUpToQuotationInFirestore
+  addFollowUpToQuotationInFirestore,
+  getCachedCloudQuotes,
+  syncProductsDeltaFromFirestore
 } from '../services/firestoreService';
-import { getAllGroheProducts, subscribeToProductsUpdate } from '../services/productStorage';
+import {
+  getAllGroheProducts,
+  subscribeToProductsUpdate,
+  subscribeToCatalogSyncState,
+  setCatalogSyncState,
+  setFirestoreProductsCache,
+  CatalogSyncState
+} from '../services/productStorage';
 import { useAuth } from '../context/AuthContext';
 import { PipelineStatusSelector } from './PipelineStatusSelector';
 import { PIPELINE_STATUSES, normalizePipelineStatus } from '../utils/pipelineUtils';
@@ -54,32 +64,62 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
 }) => {
   const { currentUser, userProfile } = useAuth();
   const [selectedQuoteIdToEdit, setSelectedQuoteIdToEdit] = useState<string>('');
-  const [savedQuotes, setSavedQuotes] = useState<SavedQuoteSummary[]>(getSavedQuotes);
+  const [savedQuotes, setSavedQuotes] = useState<SavedQuoteSummary[]>(() =>
+    currentUser ? getCachedCloudQuotes() : getSavedQuotes()
+  );
+  const [isLoadingQuotes, setIsLoadingQuotes] = useState<boolean>(
+    () => !!currentUser && getCachedCloudQuotes().length === 0
+  );
   const [allProducts, setAllProducts] = useState(getAllGroheProducts);
+  const [catalogSyncState, setLocalCatalogSyncState] = useState<CatalogSyncState>('idle');
   const [followUpQuoteId, setFollowUpQuoteId] = useState<string | null>(null);
 
-  // Subscribe to real-time catalog changes (IndexedDB, Firestore, or manual imports)
+  // Subscribe to real-time catalog & sync state changes
   useEffect(() => {
     const unsub = subscribeToProductsUpdate((updated) => {
       setAllProducts(updated);
     });
-    return () => unsub();
+    const unsubSync = subscribeToCatalogSyncState((state) => {
+      setLocalCatalogSyncState(state);
+    });
+    return () => {
+      unsub();
+      unsubSync();
+    };
   }, []);
 
   useEffect(() => {
     let unsubscribe: (() => void) | undefined;
     if (currentUser) {
+      if (getCachedCloudQuotes().length === 0) {
+        setIsLoadingQuotes(true);
+      }
       unsubscribe = subscribeToQuotations((cloudQuotes) => {
         setSavedQuotes(cloudQuotes);
+        setIsLoadingQuotes(false);
       });
     } else {
       setSavedQuotes(getSavedQuotes());
+      setIsLoadingQuotes(false);
     }
 
     return () => {
       if (unsubscribe) unsubscribe();
     };
   }, [currentUser]);
+
+  const handleRetryCatalogSync = async () => {
+    setCatalogSyncState('syncing');
+    try {
+      const res = await syncProductsDeltaFromFirestore((cloudProducts) => {
+        setFirestoreProductsCache(cloudProducts);
+        if (cloudProducts.length > 0) setCatalogSyncState('ready');
+      }, true);
+      setCatalogSyncState(res.mode === 'quota' ? 'quota_exceeded' : 'ready');
+    } catch {
+      setCatalogSyncState('error');
+    }
+  };
 
   // Separate active proposals vs archived
   const activeQuotes = useMemo(() => savedQuotes.filter(q => !q.archived), [savedQuotes]);
@@ -215,7 +255,13 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
             <div className="bg-[#FAFAF9] p-3.5 rounded-xl border border-[#E7E5E2]">
               <p className="text-[11px] text-[#6B6864] font-medium uppercase tracking-wider">Active Deals</p>
               <p className="text-2xl font-bold font-mono text-[#1C1B1A] mt-1">
-                {totalQuoteCount} <span className="text-xs font-normal text-[#6B6864]">Proposals</span>
+                {isLoadingQuotes && savedQuotes.length === 0 ? (
+                  <span className="text-xs font-medium text-[#6B6864]">Syncing...</span>
+                ) : (
+                  <>
+                    {totalQuoteCount} <span className="text-xs font-normal text-[#6B6864]">Proposals</span>
+                  </>
+                )}
               </p>
             </div>
 
@@ -233,6 +279,15 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
                   <>
                     {allProducts.length.toLocaleString('en-IN')}+ <span className="text-xs font-normal text-[#6B6864]">Products</span>
                   </>
+                ) : catalogSyncState === 'syncing' || (currentUser && catalogSyncState === 'idle') ? (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1E3A5F]">
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Syncing Cloud...</span>
+                  </span>
+                ) : catalogSyncState === 'quota_exceeded' ? (
+                  <span className="text-xs font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-md border border-amber-200">
+                    Quota Paused
+                  </span>
                 ) : (
                   <span className="text-xs font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-md border border-amber-200">
                     Import Catalog (.xlsx)
@@ -244,13 +299,36 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
             <div className="col-span-2 sm:col-span-1 bg-[#FAFAF9] p-3.5 rounded-xl border border-[#E7E5E2]">
               <p className="text-[11px] text-[#6B6864] font-medium uppercase tracking-wider">Active Pipeline</p>
               <p className="text-2xl font-bold font-mono text-[#1E3A5F] mt-1">
-                ₹{totalValueSum.toLocaleString('en-IN')}
+                {isLoadingQuotes && savedQuotes.length === 0 ? (
+                  <span className="text-xs font-medium text-[#6B6864]">Syncing...</span>
+                ) : (
+                  <>₹{totalValueSum.toLocaleString('en-IN')}</>
+                )}
               </p>
             </div>
           </div>
 
-          {/* Quick Notice when Catalog has 0 items */}
-          {allProducts.length === 0 && (
+          {/* Quick Notice when Catalog has 0 items after sync completes */}
+          {allProducts.length === 0 && catalogSyncState === 'quota_exceeded' && (
+            <div className="mt-5 p-3.5 bg-amber-50/80 border border-amber-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div className="flex items-center space-x-2.5">
+                <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                <p className="text-amber-900 leading-relaxed">
+                  <strong>Cloud Catalog Sync Paused:</strong> Firebase shared quota is temporarily busy. Your catalog is safe in Cloud DB—click Retry Sync or upgrade the database in Firebase Console.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleRetryCatalogSync}
+                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg text-xs shrink-0 cursor-pointer shadow-2xs transition-colors self-start sm:self-auto flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Retry Sync</span>
+              </button>
+            </div>
+          )}
+
+          {allProducts.length === 0 && catalogSyncState !== 'syncing' && catalogSyncState !== 'quota_exceeded' && !(currentUser && catalogSyncState === 'idle') && (
             <div className="mt-5 p-3.5 bg-amber-50/80 border border-amber-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
               <div className="flex items-center space-x-2.5">
                 <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />

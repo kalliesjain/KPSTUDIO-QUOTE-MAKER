@@ -44,6 +44,31 @@ if (typeof window !== 'undefined') {
 type ProductsListener = (products: GroheProduct[]) => void;
 const productsListeners = new Set<ProductsListener>();
 
+export type CatalogSyncState = 'idle' | 'syncing' | 'ready' | 'quota_exceeded' | 'error';
+let catalogSyncState: CatalogSyncState = 'idle';
+const syncStateListeners = new Set<(state: CatalogSyncState) => void>();
+
+export function getCatalogSyncState(): CatalogSyncState {
+  return catalogSyncState;
+}
+
+export function setCatalogSyncState(state: CatalogSyncState): void {
+  catalogSyncState = state;
+  syncStateListeners.forEach((listener) => {
+    try {
+      listener(state);
+    } catch (_) {}
+  });
+}
+
+export function subscribeToCatalogSyncState(listener: (state: CatalogSyncState) => void): () => void {
+  syncStateListeners.add(listener);
+  listener(catalogSyncState);
+  return () => {
+    syncStateListeners.delete(listener);
+  };
+}
+
 /**
  * Subscribes to catalog updates across Firestore syncs, local imports, and audits.
  */

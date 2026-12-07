@@ -796,7 +796,8 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
               type="text"
               value={quote.salesExecutive}
               onChange={(e) => setQuote(prev => ({ ...prev, salesExecutive: e.target.value }))}
-              className="w-32 h-8 px-2 bg-white border border-[#E7E5E2] rounded-md text-[#1C1B1A] font-medium focus:border-[#1E3A5F] focus:outline-none text-xs"
+              placeholder="Executive name"
+              className="w-36 h-8 px-2 bg-white border border-[#E7E5E2] rounded-md text-[#1C1B1A] font-medium focus:border-[#1E3A5F] focus:outline-none text-xs"
             />
           </div>
 
