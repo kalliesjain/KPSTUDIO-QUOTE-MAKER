@@ -43,6 +43,7 @@ export function normalizeQuote(raw: any): Quotation {
     id: raw.id || `quote_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
     quoteNumber: raw.quoteNumber || 'KPS/DRAFT',
     version: raw.version || 1,
+    revisionNote: raw.revisionNote || '',
     versionHistory: raw.versionHistory || [],
     createdAt: raw.createdAt || new Date().toISOString(),
     updatedAt: raw.updatedAt || raw.createdAt || new Date().toISOString(),
@@ -66,7 +67,12 @@ export function normalizeQuote(raw: any): Quotation {
     notes: raw.notes || 'Thank you for visiting KP Studio Surat. We look forward to serving your luxury bathroom requirements.',
     status: raw.status || 'draft',
     pipelineStatus: normalizePipelineStatus(raw.pipelineStatus),
-    archived: raw.archived === true || raw.status === 'archived'
+    archived: raw.archived === true || raw.status === 'archived',
+    followUps: Array.isArray(raw.followUps) ? raw.followUps : [],
+    nextFollowUpDate: raw.nextFollowUpDate || '',
+    lastFollowUpAt: raw.lastFollowUpAt || '',
+    lastFollowUpNote: raw.lastFollowUpNote || '',
+    lastFollowUpBy: raw.lastFollowUpBy || ''
   };
 
   if (raw.originalQuoteId) {

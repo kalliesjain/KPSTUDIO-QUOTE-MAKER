@@ -24,11 +24,9 @@ import {
   saveQuotationToFirestore, 
   loadQuotationFromFirestore,
   getShowroomInfoFromFirestore,
-  subscribeToProducts,
-  repairAndSyncQuoteAttributions
+  syncProductsDeltaFromFirestore
 } from './services/firestoreService';
 import { setFirestoreProductsCache, cleanupStorageQuota } from './services/productStorage';
-import { migrateLegacyPhotosToStorage } from './services/productPhotoService';
 import { normalizeQuote, getAllQuoteItems } from './utils/quoteUtils';
 import { useAuth } from './context/AuthContext';
 
@@ -49,35 +47,18 @@ export function App() {
     cleanupStorageQuota();
   }, []);
 
-  // Listen for product catalog updates from Firestore immediately on startup (public read)
-  useEffect(() => {
-    const unsubscribeProducts = subscribeToProducts((cloudProducts) => {
-      setFirestoreProductsCache(cloudProducts);
-    });
-    return () => unsubscribeProducts();
-  }, []);
-
-  // Sync Showroom config & background tasks when user logs in
+  // Sync Showroom config & incremental product catalog delta when user logs in
   useEffect(() => {
     if (currentUser) {
+      syncProductsDeltaFromFirestore((cloudProducts) => {
+        setFirestoreProductsCache(cloudProducts);
+      }).catch((e) => console.warn('Catalog delta sync warning:', e));
+
       getShowroomInfoFromFirestore().then((cloudInfo) => {
         if (cloudInfo && cloudInfo.name) {
           setShowroom(cloudInfo);
         }
       });
-
-      // Background attribution audit to fix any quotes saved with 'Showroom Manager'
-      repairAndSyncQuoteAttributions().catch(e => console.warn('Attribution sync warning:', e));
-
-      // Background migration: convert any legacy base64 image strings to Firebase Storage files
-      migrateLegacyPhotosToStorage().then((report) => {
-        if (report.migratedCount > 0) {
-          console.log(`[Storage Migration] Successfully migrated ${report.migratedCount} SKU photos to Firebase Storage files:`, report.migratedSkus);
-        }
-        if (report.localOnlyCount > 0) {
-          console.info(`[Photo Notice] ${report.localOnlyCount} photos are in local browser cache and can be re-uploaded to Cloud Storage.`);
-        }
-      }).catch((e) => console.warn('Photo migration check:', e));
     }
   }, [currentUser]);
 
@@ -188,25 +169,25 @@ export function App() {
   };
 
   // Handle Save Quote (with cloud Firestore sync & version increment support)
-  const handleSaveQuote = async (createNewVersion: boolean = false) => {
+  const handleSaveQuote = async (createNewVersion: boolean = false, revisionNote?: string) => {
     const authorName = userProfile?.displayName?.trim() || currentUser?.displayName?.trim() || currentUser?.email?.split('@')[0] || quote.salesExecutive || '';
     const authorEmail = currentUser?.email || quote.userEmail || '';
 
     try {
       if (currentUser) {
-        const savedCloud = await saveQuotationToFirestore(quote, createNewVersion, authorName, authorEmail);
+        const savedCloud = await saveQuotationToFirestore(quote, createNewVersion, authorName, authorEmail, revisionNote);
         saveQuotation(savedCloud, false, authorName, authorEmail); // Keep local backup in sync
         setQuote(savedCloud);
         showToast(`Saved to Cloud: Quote #${savedCloud.quoteNumber} (v${savedCloud.version})`);
       } else {
-        const saved = saveQuotation(quote, createNewVersion, authorName, authorEmail);
+        const saved = saveQuotation(quote, createNewVersion, authorName, authorEmail, revisionNote);
         setQuote(saved);
         showToast(`Saved Locally: Quote #${saved.quoteNumber} (v${saved.version})`);
       }
     } catch (err) {
       console.warn('Save quote notice:', err);
       // Fallback local save
-      const saved = saveQuotation(quote, createNewVersion, authorName, authorEmail);
+      const saved = saveQuotation(quote, createNewVersion, authorName, authorEmail, revisionNote);
       setQuote(saved);
       showToast(`Saved Locally: Quote #${saved.quoteNumber} (v${saved.version})`);
     }

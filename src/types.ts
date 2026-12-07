@@ -1,5 +1,25 @@
 export type PipelineStatus = 'Draft' | 'Hot Lead' | 'Warm Lead' | 'Cold Lead' | 'Won' | 'Lost';
 
+export type FollowUpChannel =
+  | 'Call'
+  | 'WhatsApp'
+  | 'Showroom Visit'
+  | 'Site Visit'
+  | 'Architect Meeting'
+  | 'Email';
+
+export interface FollowUpEntry {
+  id: string;
+  createdAt: string;
+  channel: FollowUpChannel;
+  note: string;
+  nextFollowUpDate?: string; // YYYY-MM-DD
+  loggedBy: string;
+  loggedByEmail?: string;
+  loggedByUid?: string;
+  statusAfter?: PipelineStatus;
+}
+
 export interface GroheProduct {
   skuCode: string;
   description: string;
@@ -14,6 +34,7 @@ export interface GroheProduct {
   productTypeGroup?: string;
   finish?: string;
   imageUrl?: string;
+  hasPhoto?: boolean;
   features?: string[];
   uploadedBy?: string;
   updatedAt?: string;
@@ -92,6 +113,7 @@ export interface QuoteVersionRecord {
   overallSavingsPercent?: string | number;
   itemCount: number;
   notes?: string;
+  revisionNote?: string;
   customerSnapshot?: CustomerDetails;
   sectionsSnapshot: QuoteSection[];
   itemsSnapshot?: QuoteItem[]; // for backward compatibility
@@ -106,6 +128,7 @@ export interface Quotation {
   id: string;
   quoteNumber: string;
   version: number; // Current version, defaults to 1
+  revisionNote?: string; // Optional reason/label for current revision
   originalQuoteId?: string; // Link to root quote if revised
   versionHistory?: QuoteVersionRecord[]; // Array of archived versions (v1, v2, v3...)
   createdAt: string;
@@ -125,15 +148,23 @@ export interface Quotation {
   status: 'draft' | 'shared' | 'confirmed' | 'archived';
   pipelineStatus?: PipelineStatus; // 'Draft' | 'Hot Lead' | 'Warm Lead' | 'Cold Lead' | 'Won' | 'Lost'
   archived?: boolean; // When true, moved to safe archive view
+  followUps?: FollowUpEntry[];
+  nextFollowUpDate?: string; // YYYY-MM-DD
+  lastFollowUpAt?: string;
+  lastFollowUpNote?: string;
+  lastFollowUpBy?: string;
 }
 
 export interface SavedQuoteSummary {
   id: string;
   quoteNumber: string;
   version: number;
+  revisionNote?: string;
   totalVersions: number;
   customerName: string;
   customerPhone: string;
+  architectName?: string;
+  projectAddress?: string;
   totalAmount: number;
   totalMrp: number;
   itemCount: number;
@@ -146,6 +177,11 @@ export interface SavedQuoteSummary {
   pipelineStatus?: PipelineStatus;
   archived?: boolean;
   versionHistory?: QuoteVersionRecord[];
+  followUps?: FollowUpEntry[];
+  nextFollowUpDate?: string;
+  lastFollowUpAt?: string;
+  lastFollowUpNote?: string;
+  lastFollowUpBy?: string;
 }
 
 export interface TeamUserProfile {

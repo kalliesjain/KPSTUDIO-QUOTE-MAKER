@@ -2,7 +2,7 @@ import { GroheProduct } from '../types';
 import { normalizeCode } from '../utils/productSearch';
 import { sanitizeProductRecord } from '../utils/productSanitizer';
 import { getCachedSkuPhoto } from './productPhotoService';
-import { saveProductsToFirestore, getFirestoreProducts, clearAllFirestoreProducts } from './firestoreService';
+import { saveProductsToFirestore, clearAllFirestoreProducts, setCatalogLastSyncIso, clearCatalogLastSyncIso } from './firestoreService';
 import { 
   loadCatalogFromIndexedDb, 
   saveCatalogToIndexedDb, 
@@ -226,13 +226,8 @@ export async function syncProductsToFirestore(
   // Sync to Firestore in batches
   const result = await saveProductsToFirestore(cleanProducts, onProgress);
   if (result.count > 0) {
-    try {
-      // Refresh cached list if cloud read succeeds
-      const updatedCloud = await getFirestoreProducts();
-      if (updatedCloud.length > 0) {
-        setFirestoreProductsCache(updatedCloud);
-      }
-    } catch (_) {}
+    // Advance sync cursor without re-reading the entire 7,000+ SKU collection
+    setCatalogLastSyncIso(new Date().toISOString());
   }
   return result;
 }
@@ -298,6 +293,7 @@ export function clearImportedProducts(): void {
   try {
     localStorage.removeItem(IMPORTED_PRODUCTS_STORAGE_KEY);
   } catch (_) {}
+  clearCatalogLastSyncIso();
   clearCatalogInIndexedDb().catch(() => {});
   firestoreProductsCache = [];
   notifyProductsUpdate();

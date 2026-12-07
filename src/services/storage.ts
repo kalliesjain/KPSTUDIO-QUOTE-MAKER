@@ -1,4 +1,4 @@
-import { Quotation, SavedQuoteSummary, ShowroomInfo, QuoteVersionRecord } from '../types';
+import { Quotation, SavedQuoteSummary, ShowroomInfo, QuoteVersionRecord, FollowUpEntry, PipelineStatus } from '../types';
 import { normalizeQuote, calculateQuoteTotals, getAllQuoteItems } from '../utils/quoteUtils';
 import { loadCustomLogosFromStorage, CUSTOM_LOGOS_STORAGE_KEY } from './templateLogos';
 
@@ -136,7 +136,12 @@ export function createNewQuotation(salesExec: string = ""): Quotation {
   };
 }
 
-export function createQuoteRevision(parentQuote: Quotation, authorName?: string, authorEmail?: string): Quotation {
+export function createQuoteRevision(
+  parentQuote: Quotation,
+  authorName?: string,
+  authorEmail?: string,
+  revisionNote?: string
+): Quotation {
   const norm = normalizeQuote(parentQuote);
   const currentVersion = norm.version || 1;
   const newVersionNumber = currentVersion + 1;
@@ -144,6 +149,7 @@ export function createQuoteRevision(parentQuote: Quotation, authorName?: string,
 
   const resolvedSavedBy = authorName?.trim() || norm.salesExecutive?.trim() || '';
 
+  // Store one clean sectionsSnapshot (omitting redundant itemsSnapshot & quoteSnapshot to keep docs slim)
   const snapshot: QuoteVersionRecord = {
     version: currentVersion,
     savedAt: new Date().toISOString(),
@@ -155,14 +161,13 @@ export function createQuoteRevision(parentQuote: Quotation, authorName?: string,
     overallSavingsPercent: totals.overallSavingsPercent,
     itemCount: totals.totalItemsCount,
     notes: norm.notes || `Version ${currentVersion} snapshot`,
+    revisionNote: norm.revisionNote || '',
     customerSnapshot: JSON.parse(JSON.stringify(norm.customer)),
     sectionsSnapshot: JSON.parse(JSON.stringify(norm.sections || [])),
-    itemsSnapshot: JSON.parse(JSON.stringify(getAllQuoteItems(norm))),
     defaultDiscountPercent: norm.defaultDiscountPercent,
     extraLumpSumDiscount: norm.extraLumpSumDiscount,
     taxRatePercent: norm.taxRatePercent,
-    taxType: norm.taxType,
-    quoteSnapshot: JSON.parse(JSON.stringify(norm))
+    taxType: norm.taxType
   };
 
   const history = norm.versionHistory ? [...norm.versionHistory] : [];
@@ -176,6 +181,7 @@ export function createQuoteRevision(parentQuote: Quotation, authorName?: string,
   return {
     ...JSON.parse(JSON.stringify(norm)),
     version: newVersionNumber,
+    revisionNote: revisionNote?.trim() || '',
     versionHistory: history,
     salesExecutive: resolvedSavedBy || norm.salesExecutive || '',
     updatedAt: new Date().toISOString(),
@@ -206,14 +212,13 @@ export function restoreQuoteVersion(
     overallSavingsPercent: totals.overallSavingsPercent,
     itemCount: totals.totalItemsCount,
     notes: norm.notes || `Version ${currentVersion} snapshot before restore`,
+    revisionNote: norm.revisionNote || '',
     customerSnapshot: JSON.parse(JSON.stringify(norm.customer)),
     sectionsSnapshot: JSON.parse(JSON.stringify(norm.sections || [])),
-    itemsSnapshot: JSON.parse(JSON.stringify(getAllQuoteItems(norm))),
     defaultDiscountPercent: norm.defaultDiscountPercent,
     extraLumpSumDiscount: norm.extraLumpSumDiscount,
     taxRatePercent: norm.taxRatePercent,
-    taxType: norm.taxType,
-    quoteSnapshot: JSON.parse(JSON.stringify(norm))
+    taxType: norm.taxType
   };
 
   const history = norm.versionHistory ? [...norm.versionHistory] : [];
@@ -446,9 +451,12 @@ export function getSavedQuotes(): SavedQuoteSummary[] {
         id: q.id,
         quoteNumber: q.quoteNumber,
         version: q.version || 1,
+        revisionNote: q.revisionNote || '',
         totalVersions: historyCount,
         customerName: q.customer.name || 'Unnamed Customer',
         customerPhone: q.customer.phone || '-',
+        architectName: q.customer.architectName || '',
+        projectAddress: q.customer.projectAddress || '',
         totalAmount: Math.round(totals.finalNetPayable),
         totalMrp: Math.round(totals.totalMrp),
         itemCount: totals.totalItemsCount,
@@ -458,7 +466,12 @@ export function getSavedQuotes(): SavedQuoteSummary[] {
         status: q.status,
         pipelineStatus: q.pipelineStatus || 'Draft',
         archived: q.archived === true || q.status === 'archived',
-        versionHistory: q.versionHistory || []
+        versionHistory: q.versionHistory || [],
+        followUps: q.followUps || [],
+        nextFollowUpDate: q.nextFollowUpDate || '',
+        lastFollowUpAt: q.lastFollowUpAt || '',
+        lastFollowUpNote: q.lastFollowUpNote || '',
+        lastFollowUpBy: q.lastFollowUpBy || ''
       };
     }).sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime());
   } catch (e) {
@@ -506,11 +519,47 @@ export function updateQuotationPipelineStatus(id: string, pipelineStatus: import
   }
 }
 
+export function addFollowUpToQuotationLocal(
+  id: string,
+  entry: FollowUpEntry,
+  pipelineStatus?: PipelineStatus
+): void {
+  try {
+    const data = localStorage.getItem(QUOTES_STORAGE_KEY);
+    if (!data) return;
+    const quotes: any[] = JSON.parse(data);
+    const index = quotes.findIndex(q => q.id === id);
+    if (index >= 0) {
+      const existingFollowUps: FollowUpEntry[] = Array.isArray(quotes[index].followUps)
+        ? quotes[index].followUps
+        : [];
+      const updatedFollowUps = [entry, ...existingFollowUps];
+      quotes[index] = {
+        ...quotes[index],
+        followUps: updatedFollowUps,
+        nextFollowUpDate:
+          entry.nextFollowUpDate !== undefined
+            ? entry.nextFollowUpDate
+            : (quotes[index].nextFollowUpDate || ''),
+        lastFollowUpAt: entry.createdAt,
+        lastFollowUpNote: entry.note,
+        lastFollowUpBy: entry.loggedBy,
+        ...(pipelineStatus ? { pipelineStatus } : {}),
+        updatedAt: new Date().toISOString()
+      };
+      safeLocalStorageSet(QUOTES_STORAGE_KEY, JSON.stringify(quotes));
+    }
+  } catch (e) {
+    console.error("Error saving follow-up locally", e);
+  }
+}
+
 export function saveQuotation(
   quote: Quotation, 
   createNewVersion: boolean = false,
   authorName?: string,
-  authorEmail?: string
+  authorEmail?: string,
+  revisionNote?: string
 ): Quotation {
   try {
     const data = localStorage.getItem(QUOTES_STORAGE_KEY);
@@ -521,7 +570,7 @@ export function saveQuotation(
     const resolvedAuthorName = authorName?.trim() || finalQuote.salesExecutive?.trim() || '';
 
     if (createNewVersion && index >= 0) {
-      finalQuote = createQuoteRevision(finalQuote, resolvedAuthorName, authorEmail);
+      finalQuote = createQuoteRevision(finalQuote, resolvedAuthorName, authorEmail, revisionNote);
     } else {
       finalQuote.updatedAt = new Date().toISOString();
       if (!finalQuote.version) finalQuote.version = 1;

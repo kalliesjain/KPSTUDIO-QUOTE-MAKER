@@ -27,6 +27,7 @@ import {
   subscribeToProductsUpdate
 } from '../services/productStorage';
 import { ProductPhotoUploader } from './ProductPhotoUploader';
+import { AddCustomItemModal } from './AddCustomItemModal';
 
 
 interface ProductCatalogModalProps {
@@ -47,12 +48,16 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
   initialTargetSectionId
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
+  const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const PAGE_SIZE = 36;
   const [selectedBrand, setSelectedBrand] = useState<string>('ALL');
   const [selectedGroup, setSelectedGroup] = useState<string>('ALL');
   const [selectedType, setSelectedType] = useState<string>('ALL');
   const [addedSkus, setAddedSkus] = useState<Set<string>>(new Set());
   const [importCountMsg, setImportCountMsg] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [showCustomItemModal, setShowCustomItemModal] = useState(false);
   const [catalogProducts, setCatalogProducts] = useState<GroheProduct[]>(getAllGroheProducts);
   const [targetSectionId, setTargetSectionId] = useState<string>(
     initialTargetSectionId || (sections[0]?.id ?? '')
@@ -73,6 +78,19 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
       setTargetSectionId(sections[0].id);
     }
   }, [initialTargetSectionId, sections]);
+
+  useEffect(() => {
+    if (!searchTerm) {
+      setDebouncedSearchTerm('');
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedSearchTerm(searchTerm), 180);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [debouncedSearchTerm, selectedBrand, selectedGroup, selectedType]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -115,11 +133,18 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
       if (selectedBrand !== 'ALL' && (p.brand || 'GROHE') !== selectedBrand) return false;
       if (selectedGroup !== 'ALL' && p.designGroup !== selectedGroup) return false;
       if (selectedType !== 'ALL' && p.productTypeGroup !== selectedType && p.productType !== selectedType) return false;
-      if (!searchTerm.trim()) return true;
+      if (!debouncedSearchTerm.trim()) return true;
 
-      return searchMatchProduct(p, searchTerm);
+      return searchMatchProduct(p, debouncedSearchTerm);
     });
-  }, [allProducts, selectedBrand, selectedGroup, selectedType, searchTerm]);
+  }, [allProducts, selectedBrand, selectedGroup, selectedType, debouncedSearchTerm]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredProducts.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedProducts = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredProducts.slice(start, start + PAGE_SIZE);
+  }, [filteredProducts, safePage]);
 
   if (!isOpen) return null;
 
@@ -227,6 +252,16 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
             </div>
 
             <button
+              type="button"
+              onClick={() => setShowCustomItemModal(true)}
+              className="px-3 py-1.5 bg-[#EAF3ED] hover:bg-[#D5E9DC] text-[#1E6B38] border border-[#CBE2D4] rounded-lg text-xs font-bold flex items-center space-x-1 transition-all cursor-pointer"
+              title="Add an item that is not present in the catalog database"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>New Item</span>
+            </button>
+
+            <button
               onClick={() => fileInputRef.current?.click()}
               className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white border border-white/15 rounded-lg text-xs font-medium flex items-center space-x-1 transition-all cursor-pointer"
               title="Upload custom Excel (.xlsx) or CSV price list to catalog"
@@ -314,8 +349,33 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
         </div>
 
         {/* Product Cards Grid */}
-        <div className="flex-1 p-4 sm:p-5 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 bg-[#FAFAF9]">
-          {filteredProducts.map((product) => {
+        <div className="flex-1 p-4 sm:p-5 overflow-y-auto bg-[#FAFAF9]">
+          {paginatedProducts.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-center p-8 bg-white rounded-xl border border-dashed border-[#E7E5E2]">
+              <p className="text-sm font-serif font-bold text-[#1C1B1A]">
+                {searchTerm.trim()
+                  ? `No catalog items found for "${searchTerm.trim()}"`
+                  : 'No catalog items match your filters'}
+              </p>
+              <p className="text-xs text-[#6B6864] mt-1 max-w-md">
+                If this item is not in your database yet, you can add its SKU, description, MRP, and photo directly to {currentSectionName} (and optionally save it to your team catalog).
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowCustomItemModal(true)}
+                className="mt-4 px-4 py-2 bg-[#1E3A5F] hover:bg-[#162D4A] text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 shadow-xs cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>
+                  {searchTerm.trim()
+                    ? `Add "${searchTerm.trim()}" as New Item`
+                    : 'Add New / Custom Item'}
+                </span>
+              </button>
+            </div>
+          ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {paginatedProducts.map((product) => {
             const offerPrice = Math.round(product.mrp * (1 - defaultDiscount / 100));
             const isAdded = addedSkus.has(product.skuCode);
 
@@ -362,6 +422,7 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
                         productMeta={product}
                         size="md"
                         showLabel={false}
+                        skipAutoFetchIfNoFlag={true}
                       />
                     </div>
                     <div className="flex-1 min-w-0">
@@ -413,22 +474,64 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
               </div>
             );
           })}
+          </div>
+          )}
         </div>
 
         {/* Modal Footer */}
-        <div className="p-3.5 bg-[#FAFAF9] border-t border-[#E7E5E2] flex items-center justify-between">
+        <div className="p-3.5 bg-[#FAFAF9] border-t border-[#E7E5E2] flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs text-[#6B6864] font-mono">
-            Showing {filteredProducts.length} items • Standard Trade Discount: {defaultDiscount}%
+            {filteredProducts.length > 0
+              ? `Showing ${(safePage - 1) * PAGE_SIZE + 1}–${Math.min(safePage * PAGE_SIZE, filteredProducts.length)} of ${filteredProducts.length.toLocaleString('en-IN')} items`
+              : '0 matching items'}{' '}
+            • Disc: {defaultDiscount}%
           </span>
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 bg-[#1E3A5F] hover:bg-[#162D4A] text-white text-xs font-medium rounded-lg shadow-xs transition-all cursor-pointer"
-          >
-            Done Selecting
-          </button>
+          <div className="flex items-center gap-2">
+            {filteredProducts.length > PAGE_SIZE && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                  disabled={safePage <= 1}
+                  className="px-2.5 py-1 rounded-lg border border-[#E7E5E2] bg-white hover:bg-[#F5F4F0] disabled:opacity-40 text-xs font-semibold text-[#1C1B1A] cursor-pointer"
+                >
+                  Prev
+                </button>
+                <span className="text-[11px] font-mono px-1.5 text-[#6B6864]">
+                  {safePage}/{totalPages}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                  disabled={safePage >= totalPages}
+                  className="px-2.5 py-1 rounded-lg border border-[#E7E5E2] bg-white hover:bg-[#F5F4F0] disabled:opacity-40 text-xs font-semibold text-[#1C1B1A] cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            )}
+            <button
+              onClick={onClose}
+              className="px-4 py-1.5 bg-[#1E3A5F] hover:bg-[#162D4A] text-white text-xs font-medium rounded-lg shadow-xs transition-all cursor-pointer"
+            >
+              Done Selecting
+            </button>
+          </div>
         </div>
 
       </div>
+
+      <AddCustomItemModal
+        isOpen={showCustomItemModal}
+        onClose={() => setShowCustomItemModal(false)}
+        initialQuery={searchTerm}
+        targetSectionName={currentSectionName}
+        defaultDiscount={defaultDiscount}
+        onAddProduct={(product, quantity, customDiscount) => {
+          onAddItem(product, quantity, targetSectionId, customDiscount);
+          setAddedSkus(prev => new Set(prev).add(product.skuCode));
+        }}
+      />
     </div>
   );
 };

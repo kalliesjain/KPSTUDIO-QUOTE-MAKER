@@ -15,10 +15,11 @@ import {
 } from 'lucide-react';
 import { QuoteSection, QuoteItem, GroheProduct } from '../types';
 import { calculateSectionTotals } from '../utils/quoteUtils';
-import { getAllGroheProducts } from '../services/productStorage';
+import { getAllGroheProducts, subscribeToProductsUpdate } from '../services/productStorage';
 import { searchMatchProduct, normalizeCode, getNumericCore } from '../utils/productSearch';
 import { formatInrPrice } from '../utils/productSanitizer';
 import { ProductPhotoUploader } from './ProductPhotoUploader';
+import { AddCustomItemModal } from './AddCustomItemModal';
 
 interface BathroomSectionCardProps {
   section: QuoteSection;
@@ -63,15 +64,21 @@ export const BathroomSectionCard: React.FC<BathroomSectionCardProps> = ({
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const [recentlyAddedSku, setRecentlyAddedSku] = useState<string | null>(null);
+  const [showCustomItemModal, setShowCustomItemModal] = useState(false);
+  const [customModalInitialQuery, setCustomModalInitialQuery] = useState('');
+  const [catalogProducts, setCatalogProducts] = useState<GroheProduct[]>(getAllGroheProducts);
 
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const totals = calculateSectionTotals(section, defaultDiscount);
 
-  // Retrieve full product catalog
-  const catalogProducts = useMemo(() => {
-    return getAllGroheProducts();
+  // Keep section quick-search in sync when new custom items or cloud updates arrive
+  useEffect(() => {
+    const unsub = subscribeToProductsUpdate((updated) => {
+      setCatalogProducts(updated);
+    });
+    return () => unsub();
   }, []);
 
   // Filter matching products live as user types
@@ -153,27 +160,23 @@ export const BathroomSectionCard: React.FC<BathroomSectionCardProps> = ({
     }
   };
 
-  // Add custom SKU if not in catalog
-  const handleAddCustomSku = (skuCodeToAdd: string) => {
-    const clean = skuCodeToAdd.trim().toUpperCase();
-    if (!clean) return;
+  // Open the Add New / Custom Item form instead of inserting fake stub values
+  const openCustomItemModal = (prefillQuery: string = '') => {
+    setCustomModalInitialQuery(prefillQuery.trim());
+    setIsDropdownOpen(false);
+    setShowCustomItemModal(true);
+  };
 
-    const customProduct: GroheProduct = {
-      skuCode: clean,
-      description: `GROHE Fitting (${clean})`,
-      designGroup: "GROHE Collection",
-      priceSegment: "G3",
-      mrp: 5000,
-      dp: 3250,
-      status: "Active",
-      countryOfOrigin: "Germany",
-      productType: "Sanitaryware"
-    };
-
+  const handleAddCustomProduct = (
+    product: GroheProduct,
+    quantity: number,
+    customDiscount?: number
+  ) => {
     const newItem: QuoteItem = {
       id: `item_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      product: customProduct,
-      quantity: 1,
+      product: { ...product },
+      quantity,
+      ...(customDiscount !== undefined ? { customDiscountPercent: customDiscount } : {}),
       roomZone: section.name
     };
 
@@ -181,12 +184,8 @@ export const BathroomSectionCard: React.FC<BathroomSectionCardProps> = ({
     setQuickQuery('');
     setIsDropdownOpen(false);
     setHighlightedIndex(0);
-    setRecentlyAddedSku(clean);
+    setRecentlyAddedSku(product.skuCode);
     setTimeout(() => setRecentlyAddedSku(null), 2500);
-
-    if (inputRef.current) {
-      inputRef.current.focus();
-    }
   };
 
   // Keyboard navigation for live dropdown
@@ -194,7 +193,7 @@ export const BathroomSectionCard: React.FC<BathroomSectionCardProps> = ({
     if (!isDropdownOpen || matchingResults.length === 0) {
       if (e.key === 'Enter' && quickQuery.trim()) {
         e.preventDefault();
-        handleAddCustomSku(quickQuery);
+        openCustomItemModal(quickQuery);
       }
       return;
     }
@@ -212,7 +211,7 @@ export const BathroomSectionCard: React.FC<BathroomSectionCardProps> = ({
       } else if (matchingResults[0]) {
         handleSelectProduct(matchingResults[0]);
       } else {
-        handleAddCustomSku(quickQuery);
+        openCustomItemModal(quickQuery);
       }
     } else if (e.key === 'Escape') {
       setIsDropdownOpen(false);
@@ -372,8 +371,8 @@ export const BathroomSectionCard: React.FC<BathroomSectionCardProps> = ({
       {/* Section Quick Action Subheader: Browse Catalog Button + Inline Live Search */}
       <div className="bg-[#FAFAF9] px-4 py-2.5 border-b border-[#E7E5E2] flex flex-wrap items-center justify-between gap-3 text-xs">
         
-        {/* Left: Browse Catalog Button */}
-        <div className="flex items-center space-x-2">
+        {/* Left: Browse Catalog & Add Custom Item Buttons */}
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => onOpenCatalogForSection(section.id)}
@@ -383,10 +382,20 @@ export const BathroomSectionCard: React.FC<BathroomSectionCardProps> = ({
             <Search className="w-3.5 h-3.5" />
             <span>Browse Catalog to {section.name}</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => openCustomItemModal(quickQuery)}
+            className="h-8 px-3 bg-white hover:bg-[#EBF1F7] text-[#1E3A5F] border border-[#CBDDF0] font-semibold rounded-lg text-xs flex items-center space-x-1 shadow-xs transition-colors cursor-pointer"
+            title="Add a new or non-catalog item by filling in SKU, description, and MRP"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>New / Custom Item</span>
+          </button>
         </div>
 
         {/* Right: Inline Quick-Search-and-Add Input with Live Autocomplete Dropdown */}
-        <div ref={searchContainerRef} className="relative flex-1 sm:max-w-md">
+        <div ref={searchContainerRef} className="relative w-full lg:flex-1 lg:max-w-md min-w-[260px]">
           <div className="relative flex items-center">
             <Search className="w-3.5 h-3.5 text-[#9A9792] absolute left-2.5 pointer-events-none" />
             <input
@@ -421,7 +430,7 @@ export const BathroomSectionCard: React.FC<BathroomSectionCardProps> = ({
 
           {/* Feedback badge for rapid SKU addition */}
           {recentlyAddedSku && (
-            <div className="absolute right-0 -bottom-5 text-[10px] text-[#2E5E42] font-semibold flex items-center space-x-1 animate-fadeIn">
+            <div className="mt-1 text-[10px] text-[#2E5E42] font-semibold flex items-center space-x-1 animate-fadeIn">
               <Check className="w-3 h-3" />
               <span>Added {recentlyAddedSku} to {section.name}</span>
             </div>
@@ -429,7 +438,7 @@ export const BathroomSectionCard: React.FC<BathroomSectionCardProps> = ({
 
           {/* Live Matching Dropdown */}
           {isDropdownOpen && quickQuery.trim().length > 0 && (
-            <div className="absolute left-0 right-0 top-full mt-1.5 bg-white rounded-xl border border-[#E7E5E2] shadow-2xl z-50 overflow-hidden max-h-80 flex flex-col divide-y divide-[#F5F5F4]">
+            <div className="absolute left-0 right-0 top-full mt-1.5 bg-white rounded-xl border border-[#E7E5E2] shadow-2xl z-50 overflow-hidden max-h-96 flex flex-col divide-y divide-[#F5F5F4]">
               
               <div className="bg-[#FAFAF9] px-3 py-1.5 text-[10.5px] font-semibold text-[#6B6864] flex items-center justify-between">
                 <span>Matching Products ({matchingResults.length})</span>
@@ -504,11 +513,11 @@ export const BathroomSectionCard: React.FC<BathroomSectionCardProps> = ({
                     <p className="text-xs text-[#6B6864]">No matching catalog items for &quot;{quickQuery}&quot;</p>
                     <button
                       type="button"
-                      onClick={() => handleAddCustomSku(quickQuery)}
-                      className="mt-2 text-xs font-semibold text-[#1E3A5F] bg-[#EBF1F7] hover:bg-[#D5E2F0] px-3 py-1.5 rounded-lg inline-flex items-center space-x-1 transition-colors cursor-pointer"
+                      onClick={() => openCustomItemModal(quickQuery)}
+                      className="mt-2 text-xs font-semibold text-white bg-[#1E3A5F] hover:bg-[#162D4A] px-3 py-1.5 rounded-lg inline-flex items-center space-x-1 transition-colors cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Add &quot;{quickQuery.toUpperCase()}&quot; as custom fitting</span>
+                      <span>Add &quot;{quickQuery.trim()}&quot; as New Item (Fill Details)</span>
                     </button>
                   </div>
                 )}
@@ -519,10 +528,10 @@ export const BathroomSectionCard: React.FC<BathroomSectionCardProps> = ({
                 <div className="bg-[#FAFAF9] p-2 text-center border-t border-[#E7E5E2]">
                   <button
                     type="button"
-                    onClick={() => handleAddCustomSku(quickQuery)}
-                    className="text-[10.5px] font-medium text-[#6B6864] hover:text-[#1E3A5F] transition-colors cursor-pointer"
+                    onClick={() => openCustomItemModal(quickQuery)}
+                    className="text-[10.5px] font-semibold text-[#1E3A5F] hover:underline transition-colors cursor-pointer"
                   >
-                    Or add &quot;{quickQuery.toUpperCase()}&quot; as custom SKU
+                    Not in list? + Add &quot;{quickQuery.trim()}&quot; as New Item
                   </button>
                 </div>
               )}
@@ -821,6 +830,16 @@ export const BathroomSectionCard: React.FC<BathroomSectionCardProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Add New / Custom Item Modal */}
+      <AddCustomItemModal
+        isOpen={showCustomItemModal}
+        onClose={() => setShowCustomItemModal(false)}
+        initialQuery={customModalInitialQuery}
+        targetSectionName={section.name}
+        defaultDiscount={defaultDiscount}
+        onAddProduct={handleAddCustomProduct}
+      />
 
     </div>
   );

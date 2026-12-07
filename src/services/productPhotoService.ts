@@ -19,10 +19,34 @@ import {
 } from './firestoreService';
 
 const LOCAL_PHOTOS_KEY = 'kp_studio_sku_photos_cache_v2';
+const MISSING_PHOTOS_SESSION_KEY = 'kp_missing_sku_photos_v1';
 const PRODUCT_PHOTOS_COLLECTION = 'productPhotos';
 
 // In-memory cache of SKU -> Photo URL / Data for instant 0ms lookup
 let inMemoryPhotoMap: Record<string, string> = {};
+
+// Negative cache of SKUs confirmed to have no photo in this session (prevents repeated getDoc reads)
+let missingPhotoSkus = new Set<string>();
+try {
+  if (typeof sessionStorage !== 'undefined') {
+    const rawMissing = sessionStorage.getItem(MISSING_PHOTOS_SESSION_KEY);
+    if (rawMissing) {
+      const parsed = JSON.parse(rawMissing);
+      if (Array.isArray(parsed)) {
+        missingPhotoSkus = new Set(parsed);
+      }
+    }
+  }
+} catch (_) {}
+
+function persistMissingPhotoSkus(): void {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const arr = Array.from(missingPhotoSkus).slice(-2000);
+      sessionStorage.setItem(MISSING_PHOTOS_SESSION_KEY, JSON.stringify(arr));
+    }
+  } catch (_) {}
+}
 
 // In-flight fetch promises to prevent duplicate simultaneous cloud requests for the same SKU
 const inFlightFetches: Record<string, Promise<string | undefined>> = {};
@@ -101,6 +125,11 @@ export async function fetchSkuPhoto(skuCode: string): Promise<string | undefined
     return inMemoryPhotoMap[cleanSku];
   }
 
+  // Return immediately if already confirmed absent in this session (avoids repeated Firestore reads)
+  if (missingPhotoSkus.has(cleanSku)) {
+    return undefined;
+  }
+
   // If cloud quota is exceeded, do not initiate failed cloud requests
   if (isCloudQuotaExceeded()) {
     return undefined;
@@ -113,9 +142,8 @@ export async function fetchSkuPhoto(skuCode: string): Promise<string | undefined
 
   inFlightFetches[cleanSku] = (async () => {
     try {
-      // Fetch with timeout
+      // Fetch with timeout from isolated productPhotos collection only
       const fetchPromise = async () => {
-        // Fetch from the isolated productPhotos collection (zero impact on 5,600 product catalog)
         const photoDocRef = doc(db, PRODUCT_PHOTOS_COLLECTION, cleanSku);
         const snap = await getDoc(photoDocRef);
         
@@ -123,21 +151,14 @@ export async function fetchSkuPhoto(skuCode: string): Promise<string | undefined
           const data = snap.data();
           const photoUrl = data?.photoData || data?.imageUrl;
           if (photoUrl) {
+            missingPhotoSkus.delete(cleanSku);
             setCachedSkuPhoto(skuCode, photoUrl);
             return photoUrl;
           }
         }
 
-        // Check legacy product doc if present
-        const prodDocRef = doc(db, 'products', cleanSku);
-        const prodSnap = await getDoc(prodDocRef);
-        if (prodSnap.exists()) {
-          const prodData = prodSnap.data();
-          if (prodData?.imageUrl) {
-            setCachedSkuPhoto(skuCode, prodData.imageUrl);
-            return prodData.imageUrl;
-          }
-        }
+        missingPhotoSkus.add(cleanSku);
+        persistMissingPhotoSkus();
         return undefined;
       };
 
@@ -356,6 +377,8 @@ export async function uploadSkuPhoto(
     ]);
 
     // Cache locally now that cloud save succeeded
+    missingPhotoSkus.delete(cleanSku);
+    persistMissingPhotoSkus();
     setCachedSkuPhoto(skuCode, dataUrl);
 
     // -------------------------------------------------------------
@@ -444,6 +467,8 @@ export async function deleteSkuPhoto(skuCode: string): Promise<boolean> {
     });
 
     // 3. Remove from local cache
+    missingPhotoSkus.add(cleanSku);
+    persistMissingPhotoSkus();
     removeCachedSkuPhoto(skuCode);
 
     if (typeof window !== 'undefined') {

@@ -33,7 +33,7 @@ import {
   getFirestoreProductsCache,
   subscribeToProductsUpdate
 } from '../services/productStorage';
-import { getFirestoreProducts, auditAndCleanFirestoreProducts } from '../services/firestoreService';
+import { auditAndCleanFirestoreProducts } from '../services/firestoreService';
 import { ProductPhotoUploader } from './ProductPhotoUploader';
 
 interface ProductSearchProps {
@@ -44,6 +44,9 @@ export const ProductSearch: React.FC<ProductSearchProps> = ({
   defaultDiscount = 35
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
+  const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const PAGE_SIZE = 40;
   const [selectedGroup, setSelectedGroup] = useState<string>('ALL');
   const [selectedType, setSelectedType] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'Active' | 'Pruned'>('Active');
@@ -79,6 +82,23 @@ export const ProductSearch: React.FC<ProductSearchProps> = ({
     });
     return () => unsub();
   }, []);
+
+  // Debounce search input to keep typing smooth across 7,000+ SKUs
+  useEffect(() => {
+    if (!searchTerm) {
+      setDebouncedSearchTerm('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedSearchTerm(searchTerm);
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  // Reset pagination whenever filters change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [debouncedSearchTerm, selectedBrand, selectedGroup, selectedType, statusFilter, isMultiSkuMode]);
 
   // Combined product catalog (Built-in + Custom Imported + Cloud)
   const allProducts = catalogProducts;
@@ -148,11 +168,11 @@ export const ProductSearch: React.FC<ProductSearchProps> = ({
     return Array.from(set).sort();
   }, [allProducts, selectedBrand]);
 
-  // Smart Search matching
+  // Smart Search matching (using debounced search term)
   const filteredProducts = useMemo(() => {
     if (isMultiSkuMode) {
-      if (!searchTerm.trim()) return [];
-      const codes = searchTerm
+      if (!debouncedSearchTerm.trim()) return [];
+      const codes = debouncedSearchTerm
         .split(/[\n,;]+/)
         .map(c => c.trim().replace(/\s+/g, ''))
         .filter(Boolean);
@@ -178,11 +198,18 @@ export const ProductSearch: React.FC<ProductSearchProps> = ({
       if (selectedType !== 'ALL' && p.productTypeGroup !== selectedType && p.productType !== selectedType) return false;
 
       // Search term
-      if (!searchTerm.trim()) return true;
+      if (!debouncedSearchTerm.trim()) return true;
 
-      return searchMatchProduct(p, searchTerm);
+      return searchMatchProduct(p, debouncedSearchTerm);
     });
-  }, [allProducts, searchTerm, selectedBrand, selectedGroup, selectedType, statusFilter, isMultiSkuMode]);
+  }, [allProducts, debouncedSearchTerm, selectedBrand, selectedGroup, selectedType, statusFilter, isMultiSkuMode]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredProducts.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedProducts = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredProducts.slice(start, start + PAGE_SIZE);
+  }, [filteredProducts, safePage]);
 
   // Excel / Spreadsheet / CSV File Upload Handler
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -224,8 +251,7 @@ export const ProductSearch: React.FC<ProductSearchProps> = ({
       
       const existing = getImportedProducts();
       setImportedList(existing);
-      const cloudProds = await getFirestoreProducts();
-      setFirestoreCount(cloudProds.length);
+      setFirestoreCount(getFirestoreProductsCache().length);
 
       if (result.error && result.count === 0) {
         setToastMessage(`Saved ${productsToSave.length} products to local persistent catalog! (Cloud sync will resume when quota resets)`);
@@ -265,8 +291,7 @@ export const ProductSearch: React.FC<ProductSearchProps> = ({
       if (result.error) {
         alert(`Cloud sync warning: ${result.error}`);
       } else {
-        const cloudProds = await getFirestoreProducts();
-        setFirestoreCount(cloudProds.length);
+        setFirestoreCount(getFirestoreProductsCache().length);
         setToastMessage(`Cloud Database synced: ${result.count} total products stored permanently!`);
         setTimeout(() => setToastMessage(null), 4000);
       }
@@ -283,10 +308,7 @@ export const ProductSearch: React.FC<ProductSearchProps> = ({
     setSyncStatusMsg("Auditing catalog in Firestore and local storage for corrupted records...");
     try {
       const res = await auditAndCleanFirestoreProducts();
-      const cloudProds = await getFirestoreProducts();
-      if (cloudProds.length > 0) {
-        setFirestoreCount(cloudProds.length);
-      }
+      setFirestoreCount(getFirestoreProductsCache().length);
       if (res.details.some(d => d.toLowerCase().includes('quota'))) {
         setToastMessage("Cloud daily free quota reached. Local product catalog is active & verified healthy.");
       } else if (res.corruptedFound > 0) {
@@ -627,26 +649,28 @@ export const ProductSearch: React.FC<ProductSearchProps> = ({
           )}
         </div>
       ) : (
-        <div className="max-h-96 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
-          {filteredProducts.slice(0, 100).map((product) => {
-            const offerPrice = Math.round(product.mrp * (1 - defaultDiscount / 100));
+        <div className="space-y-3">
+          <div className="max-h-[540px] overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
+            {paginatedProducts.map((product) => {
+              const offerPrice = Math.round(product.mrp * (1 - defaultDiscount / 100));
 
-            return (
-              <div 
-                key={product.skuCode}
-                className="p-3 hover:bg-sky-50/50 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-              >
-                {/* SKU & Info */}
-                <div className="flex items-start space-x-3 flex-1 min-w-0">
-                  <div className="shrink-0 pt-0.5">
-                    <ProductPhotoUploader
-                      skuCode={product.skuCode}
-                      currentImageUrl={product.imageUrl}
-                      productMeta={product}
-                      size="md"
-                      showLabel={true}
-                    />
-                  </div>
+              return (
+                <div 
+                  key={product.skuCode}
+                  className="p-3 hover:bg-sky-50/50 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                >
+                  {/* SKU & Info */}
+                  <div className="flex items-start space-x-3 flex-1 min-w-0">
+                    <div className="shrink-0 pt-0.5">
+                      <ProductPhotoUploader
+                        skuCode={product.skuCode}
+                        currentImageUrl={product.imageUrl}
+                        productMeta={product}
+                        size="md"
+                        showLabel={true}
+                        skipAutoFetchIfNoFlag={true}
+                      />
+                    </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center space-x-2 mb-1 flex-wrap gap-y-1">
                       <span className="font-mono font-bold text-sky-800 bg-sky-100 px-2 py-0.5 rounded text-xs">
@@ -716,6 +740,37 @@ export const ProductSearch: React.FC<ProductSearchProps> = ({
               </div>
             );
           })}
+          </div>
+
+          {/* Pagination Controls */}
+          {filteredProducts.length > PAGE_SIZE && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs">
+              <span className="text-slate-600 font-mono text-[11px]">
+                Showing {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filteredProducts.length)} of {filteredProducts.length.toLocaleString('en-IN')} items
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                  disabled={safePage <= 1}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed font-semibold text-slate-700 cursor-pointer"
+                >
+                  Prev
+                </button>
+                <span className="font-mono text-[11px] px-2 text-slate-700 font-semibold">
+                  Page {safePage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                  disabled={safePage >= totalPages}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed font-semibold text-slate-700 cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

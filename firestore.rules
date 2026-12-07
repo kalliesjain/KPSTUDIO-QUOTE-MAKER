@@ -14,10 +14,10 @@ service cloud.firestore {
     }
 
     
-    // Products catalog: Read and write for product sync and catalog exploration
+    // Products catalog: Authenticated team members only (prevents public unauthenticated overwrites)
     match /products/{productId} {
-      allow read: if true;
-      allow write: if true;
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
     }
 
     // Isolated product specification photos: on-demand lazy loading for zero catalog bloat

@@ -7,15 +7,18 @@ import {
   deleteDoc, 
   updateDoc,
   writeBatch,
-  onSnapshot
+  onSnapshot,
+  query,
+  where
 } from 'firebase/firestore';
 import { db, auth } from './firebase';
-import { Quotation, SavedQuoteSummary, GroheProduct, ShowroomInfo, TeamUserProfile, PipelineStatus } from '../types';
+import { Quotation, SavedQuoteSummary, GroheProduct, ShowroomInfo, TeamUserProfile, PipelineStatus, FollowUpEntry } from '../types';
 import { 
   DEFAULT_SHOWROOM_INFO, 
   createQuoteRevision,
   archiveQuotation as archiveQuotationInLocalStorage,
-  updateQuotationPipelineStatus as updateQuotationPipelineStatusInLocalStorage
+  updateQuotationPipelineStatus as updateQuotationPipelineStatusInLocalStorage,
+  addFollowUpToQuotationLocal
 } from './storage';
 import { normalizeQuote, calculateQuoteTotals, sanitizeForFirestore } from '../utils/quoteUtils';
 import { normalizePipelineStatus } from '../utils/pipelineUtils';
@@ -81,7 +84,128 @@ export function isFirestoreQuotaExceededError(err: any): boolean {
 // -------------------------------------------------------------
 
 let cachedFirestoreProducts: GroheProduct[] | null = null;
-let productsListenerInitialized = false;
+const CATALOG_LAST_SYNC_KEY = 'kp_catalog_last_sync_iso_v1';
+
+export function getCatalogLastSyncIso(): string | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(CATALOG_LAST_SYNC_KEY) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setCatalogLastSyncIso(iso: string): void {
+  try {
+    if (typeof localStorage !== 'undefined' && iso) {
+      localStorage.setItem(CATALOG_LAST_SYNC_KEY, iso);
+    }
+  } catch {}
+}
+
+export function clearCatalogLastSyncIso(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(CATALOG_LAST_SYNC_KEY);
+    }
+  } catch {}
+}
+
+/**
+ * Loads the product catalog instantaneously from IndexedDB and performs an incremental
+ * Firestore delta sync (`updatedAt > lastSyncIso`) instead of re-reading all 7,000+ SKUs
+ * on every session. Falls back to a single full fetch only when local cache is empty.
+ */
+export async function syncProductsDeltaFromFirestore(
+  onCatalogReady: (products: GroheProduct[]) => void,
+  forceFull: boolean = false
+): Promise<{ syncedCount: number; mode: 'delta' | 'full' | 'cache' }> {
+  const localCached = await loadCatalogFromIndexedDb();
+  if (localCached.length > 0) {
+    cachedFirestoreProducts = localCached;
+    onCatalogReady(localCached);
+  }
+
+  if (isCloudQuotaExceeded()) {
+    return { syncedCount: localCached.length, mode: 'cache' };
+  }
+
+  const lastSyncIso = forceFull ? null : getCatalogLastSyncIso();
+
+  try {
+    if (localCached.length > 0 && lastSyncIso && !forceFull) {
+      // Incremental delta query: only documents updated after lastSyncIso
+      const deltaQuery = query(
+        collection(db, PRODUCTS_COLLECTION),
+        where('updatedAt', '>', lastSyncIso)
+      );
+      const snap = await getDocs(deltaQuery);
+      if (snap.empty) {
+        setCatalogLastSyncIso(new Date().toISOString());
+        return { syncedCount: 0, mode: 'delta' };
+      }
+
+      const mergedMap = new Map<string, GroheProduct>();
+      for (const p of localCached) {
+        const key = (p.skuCode || '').trim().toUpperCase();
+        if (key) mergedMap.set(key, p);
+      }
+
+      const changedClean: GroheProduct[] = [];
+      let maxUpdatedAt = lastSyncIso;
+
+      snap.forEach((docSnap) => {
+        const { clean } = sanitizeProductRecord(docSnap.data() as GroheProduct);
+        if (clean) {
+          const key = clean.skuCode.trim().toUpperCase();
+          mergedMap.set(key, clean);
+          changedClean.push(clean);
+          if (clean.updatedAt && clean.updatedAt > maxUpdatedAt) {
+            maxUpdatedAt = clean.updatedAt;
+          }
+        }
+      });
+
+      const mergedList = Array.from(mergedMap.values());
+      cachedFirestoreProducts = mergedList;
+      if (changedClean.length > 0) {
+        await saveCatalogToIndexedDb(changedClean);
+      }
+      setCatalogLastSyncIso(maxUpdatedAt || new Date().toISOString());
+      onCatalogReady(mergedList);
+      return { syncedCount: changedClean.length, mode: 'delta' };
+    }
+
+    // First-time full hydration when IndexedDB is empty or full resync requested
+    const fullSnap = await getDocs(collection(db, PRODUCTS_COLLECTION));
+    if (!fullSnap.empty) {
+      const fullList: GroheProduct[] = [];
+      let maxUpdatedAt = '';
+      fullSnap.forEach((docSnap) => {
+        const { clean } = sanitizeProductRecord(docSnap.data() as GroheProduct);
+        if (clean) {
+          fullList.push(clean);
+          if (clean.updatedAt && clean.updatedAt > maxUpdatedAt) {
+            maxUpdatedAt = clean.updatedAt;
+          }
+        }
+      });
+      cachedFirestoreProducts = fullList;
+      await saveCatalogToIndexedDb(fullList);
+      setCatalogLastSyncIso(maxUpdatedAt || new Date().toISOString());
+      onCatalogReady(fullList);
+      return { syncedCount: fullList.length, mode: 'full' };
+    }
+  } catch (err: any) {
+    if (isFirestoreQuotaExceededError(err)) {
+      markCloudQuotaExceeded();
+      console.warn('[Cloud Quota Notice] Catalog delta sync deferred: Firestore daily quota reached.');
+    } else {
+      console.warn('Catalog delta sync warning:', err);
+    }
+  }
+
+  return { syncedCount: localCached.length, mode: 'cache' };
+}
 
 /**
  * Subscribes to updates for products collection in Firestore with incremental delta processing.
@@ -642,9 +766,12 @@ export function subscribeToQuotations(callback: (quotes: SavedQuoteSummary[]) =>
         id: q.id,
         quoteNumber: q.quoteNumber || 'KPS/DRAFT',
         version: q.version || 1,
+        revisionNote: q.revisionNote || '',
         totalVersions: historyCount,
         customerName: q.customer?.name || 'Unnamed Customer',
         customerPhone: q.customer?.phone || '-',
+        architectName: q.customer?.architectName || '',
+        projectAddress: q.customer?.projectAddress || '',
         totalAmount: Math.round(totals.finalNetPayable),
         totalMrp: Math.round(totals.totalMrp),
         itemCount: totals.totalItemsCount,
@@ -656,7 +783,12 @@ export function subscribeToQuotations(callback: (quotes: SavedQuoteSummary[]) =>
         status: q.status || 'draft',
         pipelineStatus: q.pipelineStatus || 'Draft',
         archived: q.archived === true || q.status === 'archived',
-        versionHistory: q.versionHistory || []
+        versionHistory: q.versionHistory || [],
+        followUps: q.followUps || [],
+        nextFollowUpDate: q.nextFollowUpDate || '',
+        lastFollowUpAt: q.lastFollowUpAt || '',
+        lastFollowUpNote: q.lastFollowUpNote || '',
+        lastFollowUpBy: q.lastFollowUpBy || ''
       });
     });
 
@@ -680,6 +812,82 @@ export function subscribeToQuotations(callback: (quotes: SavedQuoteSummary[]) =>
       console.warn("Firestore quotations listener warning:", err);
     }
   });
+}
+
+/**
+ * Logs a team follow-up entry on a quotation in Firestore and updates local caches optimistically.
+ */
+export async function addFollowUpToQuotationInFirestore(
+  id: string,
+  entry: FollowUpEntry,
+  pipelineStatus?: PipelineStatus
+): Promise<FollowUpEntry[]> {
+  const nowIso = new Date().toISOString();
+  const normStatus = pipelineStatus ? normalizePipelineStatus(pipelineStatus) : undefined;
+  let updatedFollowUps: FollowUpEntry[] = [entry];
+
+  // Optimistically update local cache mirror
+  try {
+    const raw = localStorage.getItem(CLOUD_QUOTES_CACHE_KEY);
+    if (raw) {
+      const list: SavedQuoteSummary[] = JSON.parse(raw);
+      const idx = list.findIndex(q => q.id === id);
+      if (idx >= 0) {
+        const existing = Array.isArray(list[idx].followUps) ? list[idx].followUps! : [];
+        updatedFollowUps = [entry, ...existing];
+        list[idx].followUps = updatedFollowUps;
+        if (entry.nextFollowUpDate !== undefined) {
+          list[idx].nextFollowUpDate = entry.nextFollowUpDate;
+        }
+        list[idx].lastFollowUpAt = entry.createdAt;
+        list[idx].lastFollowUpNote = entry.note;
+        list[idx].lastFollowUpBy = entry.loggedBy;
+        if (normStatus) list[idx].pipelineStatus = normStatus;
+        list[idx].updatedAt = nowIso;
+        localStorage.setItem(CLOUD_QUOTES_CACHE_KEY, JSON.stringify(list));
+      }
+    }
+  } catch (e) {}
+
+  addFollowUpToQuotationLocal(id, entry, normStatus);
+
+  if (isCloudQuotaExceeded()) {
+    return updatedFollowUps;
+  }
+
+  try {
+    const docRef = doc(db, QUOTATIONS_COLLECTION, id);
+    const snap = await getDoc(docRef);
+    const existingCloud: FollowUpEntry[] = snap.exists() && Array.isArray(snap.data()?.followUps)
+      ? snap.data()!.followUps
+      : [];
+    updatedFollowUps = [entry, ...existingCloud];
+
+    const payload: Record<string, any> = {
+      followUps: sanitizeForFirestore(updatedFollowUps),
+      lastFollowUpAt: entry.createdAt,
+      lastFollowUpNote: entry.note,
+      lastFollowUpBy: entry.loggedBy,
+      updatedAt: nowIso
+    };
+    if (entry.nextFollowUpDate !== undefined) {
+      payload.nextFollowUpDate = entry.nextFollowUpDate;
+    }
+    if (normStatus) {
+      payload.pipelineStatus = normStatus;
+    }
+
+    await setDoc(docRef, sanitizeForFirestore(payload), { merge: true });
+    return updatedFollowUps;
+  } catch (err) {
+    if (isFirestoreQuotaExceededError(err)) {
+      markCloudQuotaExceeded();
+      console.warn("[Cloud Quota Notice] Follow-up save: Firestore daily quota reached. Saved in local cache.");
+      return updatedFollowUps;
+    }
+    console.warn("Notice saving follow-up to Firestore:", err);
+    throw err;
+  }
 }
 
 /**
@@ -788,7 +996,8 @@ export async function saveQuotationToFirestore(
   quote: Quotation, 
   createNewVersion: boolean = false,
   authorName?: string,
-  authorEmail?: string
+  authorEmail?: string,
+  revisionNote?: string
 ): Promise<Quotation> {
   const user = auth.currentUser;
   const resolvedAuthorName = authorName?.trim() || user?.displayName?.trim() || user?.email?.split('@')[0] || quote.salesExecutive || '';
@@ -797,7 +1006,7 @@ export async function saveQuotationToFirestore(
   let finalQuote: Quotation = normalizeQuote(quote);
 
   if (createNewVersion) {
-    finalQuote = createQuoteRevision(finalQuote, resolvedAuthorName, resolvedAuthorEmail);
+    finalQuote = createQuoteRevision(finalQuote, resolvedAuthorName, resolvedAuthorEmail, revisionNote);
   } else {
     finalQuote.updatedAt = new Date().toISOString();
     if (!finalQuote.version) finalQuote.version = 1;

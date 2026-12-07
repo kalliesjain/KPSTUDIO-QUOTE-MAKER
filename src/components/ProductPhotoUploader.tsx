@@ -28,6 +28,7 @@ interface ProductPhotoUploaderProps {
   size?: 'sm' | 'md' | 'lg';
   showLabel?: boolean;
   allowDelete?: boolean;
+  skipAutoFetchIfNoFlag?: boolean;
   onPhotoUpdated?: (newUrl: string | undefined) => void;
   className?: string;
 }
@@ -39,6 +40,7 @@ export const ProductPhotoUploader: React.FC<ProductPhotoUploaderProps> = ({
   size = 'md',
   showLabel = true,
   allowDelete = true,
+  skipAutoFetchIfNoFlag = false,
   onPhotoUpdated,
   className = ''
 }) => {
@@ -71,14 +73,16 @@ export const ProductPhotoUploader: React.FC<ProductPhotoUploaderProps> = ({
       setPhotoUrl(cached);
     } else if (skuCode) {
       setPhotoUrl(undefined);
-      // Asynchronously fetch photo if available in cloud
-      fetchSkuPhoto(skuCode).then((url) => {
-        if (url) setPhotoUrl(url);
-      });
+      // In large catalog lists, only auto-fetch from Firestore if product is flagged hasPhoto: true
+      if (!skipAutoFetchIfNoFlag || productMeta?.hasPhoto === true) {
+        fetchSkuPhoto(skuCode).then((url) => {
+          if (url) setPhotoUrl(url);
+        });
+      }
     } else {
       setPhotoUrl(undefined);
     }
-  }, [skuCode, currentImageUrl]);
+  }, [skuCode, currentImageUrl, skipAutoFetchIfNoFlag, productMeta?.hasPhoto]);
 
   // Listen for global photo updates (real-time sync across all components for this SKU)
   useEffect(() => {

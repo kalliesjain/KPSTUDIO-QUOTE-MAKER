@@ -17,9 +17,11 @@ import {
   Bath, 
   Plus,
   History,
-  Eye
+  Eye,
+  MessageSquarePlus,
+  BellRing
 } from 'lucide-react';
-import { Quotation, QuoteSection, QuoteItem, GroheProduct, ShowroomInfo, PdfExportOptions, QuoteVersionRecord, PipelineStatus } from '../types';
+import { Quotation, QuoteSection, QuoteItem, GroheProduct, ShowroomInfo, PdfExportOptions, QuoteVersionRecord, PipelineStatus, FollowUpChannel, FollowUpEntry } from '../types';
 
 import { exportQuotationToPdf } from '../services/pdfExport';
 import { exportQuotationToExcel } from '../services/excelExport';
@@ -27,6 +29,11 @@ import { getActiveTemplateLogos } from '../services/templateLogos';
 import { BathroomSectionCard } from './BathroomSectionCard';
 import { QuoteVersionHistoryModal } from './QuoteVersionHistoryModal';
 import { PipelineStatusSelector } from './PipelineStatusSelector';
+import { FollowUpModal } from './FollowUpModal';
+import { useAuth } from '../context/AuthContext';
+import { addFollowUpToQuotationInFirestore } from '../services/firestoreService';
+import { addFollowUpToQuotationLocal } from '../services/storage';
+import { getFollowUpDueInfo, createFollowUpEntry } from '../utils/followUpUtils';
 import { 
   addQuoteSection, 
   removeQuoteSection, 
@@ -44,7 +51,7 @@ interface QuotationBuilderProps {
   quote: Quotation;
   setQuote: React.Dispatch<React.SetStateAction<Quotation>>;
   showroom: ShowroomInfo;
-  onSaveQuote: (createNewVersion?: boolean) => void;
+  onSaveQuote: (createNewVersion?: boolean, revisionNote?: string) => Promise<void> | void;
   onRestoreVersion?: (versionRecord: QuoteVersionRecord) => Promise<void> | void;
   onOpenCatalog: (targetSectionId?: string) => void;
 }
@@ -58,14 +65,21 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   onOpenCatalog
 }) => {
   const quote = normalizeQuote(rawQuote);
+  const { currentUser, userProfile } = useAuth();
   const [copySuccess, setCopySuccess] = useState(false);
   const [newSectionName, setNewSectionName] = useState('');
   const [showAddSectionInput, setShowAddSectionInput] = useState(false);
   const [showVersionHistoryModal, setShowVersionHistoryModal] = useState(false);
+  const [showRevisionModal, setShowRevisionModal] = useState(false);
+  const [revisionNoteInput, setRevisionNoteInput] = useState('');
+  const [isIssuingRevision, setIsIssuingRevision] = useState(false);
+  const [showFollowUpModal, setShowFollowUpModal] = useState(false);
 
-  // PDF Export Modal Options State
+  // PDF & Excel Export States
   const [showPdfModal, setShowPdfModal] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
+  const [excelError, setExcelError] = useState<string | null>(null);
   const [pdfOptions, setPdfOptions] = useState<PdfExportOptions>({
     showMrpColumn: true,
     showDiscountColumn: true,
@@ -204,6 +218,76 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
 
   // Grand Totals Calculation
   const grandTotals = calculateQuoteTotals(quote);
+  const followUpDueInfo = getFollowUpDueInfo(
+    quote.nextFollowUpDate,
+    quote.pipelineStatus,
+    quote.archived
+  );
+
+  const handleIssueRevision = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isIssuingRevision) return;
+    setIsIssuingRevision(true);
+    try {
+      await onSaveQuote(true, revisionNoteInput.trim());
+      setRevisionNoteInput('');
+      setShowRevisionModal(false);
+    } finally {
+      setIsIssuingRevision(false);
+    }
+  };
+
+  const handleBuilderFollowUpSubmit = async (payload: {
+    channel: FollowUpChannel;
+    note: string;
+    nextFollowUpDate: string;
+    newStage?: PipelineStatus;
+  }) => {
+    const loggedBy =
+      userProfile?.displayName?.trim() ||
+      currentUser?.displayName?.trim() ||
+      currentUser?.email?.split('@')[0] ||
+      quote.salesExecutive ||
+      'Team Member';
+
+    const entry = createFollowUpEntry(payload, {
+      displayName: loggedBy,
+      email: currentUser?.email || '',
+      uid: currentUser?.uid
+    });
+
+    const nextFollowUps = [entry, ...(quote.followUps || [])];
+    setQuote(prev => ({
+      ...prev,
+      followUps: nextFollowUps,
+      nextFollowUpDate: payload.nextFollowUpDate,
+      lastFollowUpAt: entry.createdAt,
+      lastFollowUpNote: entry.note,
+      lastFollowUpBy: entry.loggedBy,
+      ...(payload.newStage ? { pipelineStatus: payload.newStage } : {}),
+      updatedAt: new Date().toISOString()
+    }));
+
+    if (currentUser) {
+      await addFollowUpToQuotationInFirestore(quote.id, entry, payload.newStage);
+    } else {
+      addFollowUpToQuotationLocal(quote.id, entry, payload.newStage);
+    }
+  };
+
+  const handleExportExcel = async () => {
+    if (isExportingExcel || grandTotals.totalItemsCount === 0) return;
+    setIsExportingExcel(true);
+    setExcelError(null);
+    try {
+      await exportQuotationToExcel(quote, showroom);
+    } catch (err: any) {
+      console.error('Excel export error:', err);
+      setExcelError(err?.message || 'Failed to export Excel file. Please try again.');
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
 
   // Share text summary
   const handleCopySummary = () => {
@@ -271,12 +355,38 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
           </button>
 
           <button
-            onClick={() => onSaveQuote(true)}
+            onClick={() => {
+              setRevisionNoteInput('');
+              setShowRevisionModal(true);
+            }}
             className="bg-white hover:bg-[#FAFAF9] text-[#8C6225] border border-[#F2DCB3] bg-[#FDF6E9]/40 font-semibold px-3 py-1.5 rounded-lg text-xs flex items-center space-x-1.5 shadow-xs transition-colors cursor-pointer"
-            title="Save as new version (e.g., V2, V3)"
+            title="Issue a new client revision snapshot (e.g., v2, v3)"
           >
             <Layers className="w-3.5 h-3.5 text-[#B8863B]" />
-            <span>Save as Rev v{(quote.version || 1) + 1}</span>
+            <span>New Rev v{(quote.version || 1) + 1}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowFollowUpModal(true)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border flex items-center space-x-1.5 shadow-xs transition-colors cursor-pointer ${
+              followUpDueInfo.state === 'overdue' || followUpDueInfo.state === 'today'
+                ? 'bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] border-[#FCD34D]'
+                : 'bg-white hover:bg-[#FAFAF9] text-[#1C1B1A] border-[#E7E5E2]'
+            }`}
+            title="Log a client follow-up or schedule next reminder"
+          >
+            {followUpDueInfo.state === 'overdue' || followUpDueInfo.state === 'today' ? (
+              <BellRing className="w-3.5 h-3.5 text-[#B45309]" />
+            ) : (
+              <MessageSquarePlus className="w-3.5 h-3.5 text-[#1E3A5F]" />
+            )}
+            <span>Follow-Up</span>
+            {(quote.followUps?.length || 0) > 0 && (
+              <span className="bg-[#EBF1F7] text-[#1E3A5F] text-[10px] font-mono font-bold px-1.5 rounded-full">
+                {quote.followUps!.length}
+              </span>
+            )}
           </button>
 
           <button
@@ -295,13 +405,17 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
           </button>
 
           <button
-            onClick={() => exportQuotationToExcel(quote, showroom)}
-            disabled={grandTotals.totalItemsCount === 0}
-            className="bg-white hover:bg-[#FAFAF9] disabled:opacity-40 text-[#2E5E42] border border-[#CBE2D4] bg-[#EAF3ED]/30 font-semibold px-3 py-1.5 rounded-lg text-xs flex items-center space-x-1.5 shadow-xs transition-colors cursor-pointer"
-            title="Export full multi-bathroom quotation to Microsoft Excel (.xlsx)"
+            onClick={handleExportExcel}
+            disabled={grandTotals.totalItemsCount === 0 || isExportingExcel}
+            className="bg-white hover:bg-[#FAFAF9] disabled:opacity-50 disabled:cursor-not-allowed text-[#2E5E42] border border-[#CBE2D4] bg-[#EAF3ED]/30 font-semibold px-3 py-1.5 rounded-lg text-xs flex items-center space-x-1.5 shadow-xs transition-colors cursor-pointer"
+            title="Export full multi-bathroom quotation with embedded thumbnails to Excel (.xlsx)"
           >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-[#3F7D58]" />
-            <span>Excel</span>
+            {isExportingExcel ? (
+              <div className="w-3.5 h-3.5 border-2 border-[#3F7D58]/30 border-t-[#3F7D58] rounded-full animate-spin" />
+            ) : (
+              <FileSpreadsheet className="w-3.5 h-3.5 text-[#3F7D58]" />
+            )}
+            <span>{isExportingExcel ? 'Exporting...' : 'Excel'}</span>
           </button>
 
           <button
@@ -324,6 +438,90 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
 
         </div>
       </div>
+
+      {excelError && (
+        <div className="bg-[#FDF0F0] border border-[#F8B4B4] text-[#9B1C1C] rounded-xl px-4 py-2.5 text-xs font-medium flex items-center justify-between">
+          <span>{excelError}</span>
+          <button
+            type="button"
+            onClick={() => setExcelError(null)}
+            className="ml-3 font-bold opacity-70 hover:opacity-100 cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* Issue New Revision Modal */}
+      {showRevisionModal && (
+        <div className="fixed inset-0 z-50 bg-[#1C1B1A]/45 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full border border-[#E7E5E2] overflow-hidden">
+            <div className="bg-[#0F213F] text-white px-5 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <Layers className="w-4 h-4 text-[#FCD34D]" />
+                <div>
+                  <h3 className="font-serif font-bold text-sm">
+                    Issue Revision v{(quote.version || 1) + 1}
+                  </h3>
+                  <p className="text-[11px] text-white/75 font-mono">
+                    Snapshots v{quote.version || 1} safely in History before bumping to v{(quote.version || 1) + 1}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRevisionModal(false)}
+                className="text-white/70 hover:text-white p-1 rounded cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleIssueRevision} className="p-5 space-y-4">
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#6B6864] mb-1.5">
+                  Revision Reason / Note (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={revisionNoteInput}
+                  onChange={e => setRevisionNoteInput(e.target.value)}
+                  placeholder="e.g., Switched Master Bath to Matte Black / Extra 3% discount"
+                  className="w-full px-3 py-2 bg-[#FAFAF9] border border-[#E7E5E2] rounded-xl text-xs text-[#1C1B1A] placeholder-[#9A9792] focus:outline-none focus:border-[#1E3A5F] focus:bg-white"
+                  autoFocus
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E7E5E2]">
+                <button
+                  type="button"
+                  onClick={() => setShowRevisionModal(false)}
+                  disabled={isIssuingRevision}
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-[#6B6864] bg-[#FAFAF9] hover:bg-[#F0EFEA] border border-[#E7E5E2] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isIssuingRevision}
+                  className="px-4 py-1.5 rounded-lg text-xs font-semibold text-white bg-[#1E3A5F] hover:bg-[#162D4A] disabled:opacity-50 cursor-pointer"
+                >
+                  {isIssuingRevision ? 'Saving...' : `Create Rev v${(quote.version || 1) + 1}`}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Follow-Up Logging Modal */}
+      <FollowUpModal
+        isOpen={showFollowUpModal}
+        onClose={() => setShowFollowUpModal(false)}
+        quoteNumber={quote.quoteNumber}
+        customerName={quote.customer.name || 'Valued Client'}
+        currentStage={quote.pipelineStatus}
+        currentNextFollowUpDate={quote.nextFollowUpDate}
+        onSubmit={handleBuilderFollowUpSubmit}
+      />
 
       {/* PDF Options Modal */}
       {showPdfModal && (

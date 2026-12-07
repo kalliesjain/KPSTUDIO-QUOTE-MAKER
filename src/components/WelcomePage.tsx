@@ -9,16 +9,31 @@ import {
   Clock, 
   ChevronRight,
   TrendingUp,
-  Archive
+  Archive,
+  BellRing,
+  MessageSquarePlus,
+  Phone
 } from 'lucide-react';
 
-import { SavedQuoteSummary, ShowroomInfo, PipelineStatus } from '../types';
-import { getSavedQuotes, updateQuotationPipelineStatus as updateQuotationPipelineStatusLocal, archiveQuotation as archiveQuotationLocal } from '../services/storage';
-import { subscribeToQuotations, updateQuotationPipelineStatusInFirestore, archiveQuotationInFirestore } from '../services/firestoreService';
+import { SavedQuoteSummary, ShowroomInfo, PipelineStatus, FollowUpChannel, FollowUpEntry } from '../types';
+import {
+  getSavedQuotes,
+  updateQuotationPipelineStatus as updateQuotationPipelineStatusLocal,
+  archiveQuotation as archiveQuotationLocal,
+  addFollowUpToQuotationLocal
+} from '../services/storage';
+import {
+  subscribeToQuotations,
+  updateQuotationPipelineStatusInFirestore,
+  archiveQuotationInFirestore,
+  addFollowUpToQuotationInFirestore
+} from '../services/firestoreService';
 import { getAllGroheProducts, subscribeToProductsUpdate } from '../services/productStorage';
 import { useAuth } from '../context/AuthContext';
 import { PipelineStatusSelector } from './PipelineStatusSelector';
 import { PIPELINE_STATUSES, normalizePipelineStatus } from '../utils/pipelineUtils';
+import { getFollowUpDueInfo, createFollowUpEntry } from '../utils/followUpUtils';
+import { FollowUpModal } from './FollowUpModal';
 
 interface WelcomePageProps {
   showroom: ShowroomInfo;
@@ -37,10 +52,11 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
   onOpenCatalog,
   onOpenSettings
 }) => {
-  const { currentUser } = useAuth();
+  const { currentUser, userProfile } = useAuth();
   const [selectedQuoteIdToEdit, setSelectedQuoteIdToEdit] = useState<string>('');
   const [savedQuotes, setSavedQuotes] = useState<SavedQuoteSummary[]>(getSavedQuotes);
   const [allProducts, setAllProducts] = useState(getAllGroheProducts);
+  const [followUpQuoteId, setFollowUpQuoteId] = useState<string | null>(null);
 
   // Subscribe to real-time catalog changes (IndexedDB, Firestore, or manual imports)
   useEffect(() => {
@@ -93,6 +109,60 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
     return counts;
   }, [activeQuotes]);
 
+  const dueFollowUps = useMemo(() => {
+    return activeQuotes
+      .map(q => ({
+        quote: q,
+        due: getFollowUpDueInfo(q.nextFollowUpDate, q.pipelineStatus, q.archived)
+      }))
+      .filter(item => item.due.state === 'overdue' || item.due.state === 'today')
+      .sort((a, b) => a.due.daysDiff - b.due.daysDiff);
+  }, [activeQuotes]);
+
+  const handleSaveHomeFollowUp = async (
+    quoteId: string,
+    payload: {
+      channel: FollowUpChannel;
+      note: string;
+      nextFollowUpDate: string;
+      newStage?: PipelineStatus;
+    }
+  ) => {
+    const loggedBy =
+      userProfile?.displayName?.trim() ||
+      currentUser?.displayName?.trim() ||
+      currentUser?.email?.split('@')[0] ||
+      'Team Member';
+
+    const entry = createFollowUpEntry(payload, {
+      displayName: loggedBy,
+      email: currentUser?.email || '',
+      uid: currentUser?.uid
+    });
+
+    setSavedQuotes(prev =>
+      prev.map(q => {
+        if (q.id !== quoteId) return q;
+        return {
+          ...q,
+          followUps: [entry, ...(q.followUps || [])],
+          nextFollowUpDate: payload.nextFollowUpDate,
+          lastFollowUpAt: entry.createdAt,
+          lastFollowUpNote: entry.note,
+          lastFollowUpBy: entry.loggedBy,
+          ...(payload.newStage ? { pipelineStatus: payload.newStage } : {}),
+          updatedAt: new Date().toISOString()
+        };
+      })
+    );
+
+    if (currentUser) {
+      await addFollowUpToQuotationInFirestore(quoteId, entry, payload.newStage);
+    } else {
+      addFollowUpToQuotationLocal(quoteId, entry, payload.newStage);
+    }
+  };
+
   const handleStatusChange = async (quoteId: string, newStatus: PipelineStatus) => {
     setSavedQuotes(prev => prev.map(q => q.id === quoteId ? { ...q, pipelineStatus: newStatus, updatedAt: new Date().toISOString() } : q));
     if (currentUser) {
@@ -119,6 +189,7 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
   };
 
   return (
+    <>
     <div className="space-y-8 pb-10">
       
       {/* Hero Welcome Banner - Elegant Studio Atmosphere */}
@@ -197,6 +268,90 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
           )}
         </div>
       </div>
+
+      {/* Today's & Overdue Follow-Ups Panel */}
+      {dueFollowUps.length > 0 && (
+        <div className="bg-white rounded-2xl border border-[#FCD34D] shadow-[0_1px_3px_rgba(0,0,0,0.03)] p-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3 pb-2.5 border-b border-[#E7E5E2]">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-lg bg-[#FEF3C7] text-[#92400E] flex items-center justify-center">
+                <BellRing className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-serif font-bold text-[#1C1B1A]">
+                  Follow-Ups Due Today &amp; Overdue ({dueFollowUps.length})
+                </h3>
+                <p className="text-[11px] text-[#6B6864]">
+                  Quick action list for scheduled customer calls &amp; showroom visits
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onViewHistory}
+              className="text-xs font-semibold text-[#1E3A5F] hover:underline flex items-center gap-1 cursor-pointer"
+            >
+              <span>Open Follow-Up Queue</span>
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {dueFollowUps.slice(0, 6).map(({ quote: q, due }) => (
+              <div
+                key={q.id}
+                className="p-3.5 rounded-xl bg-[#FAFAF9] border border-[#E7E5E2] flex flex-col justify-between gap-2.5"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] font-bold text-[#1E3A5F]">
+                      #{q.quoteNumber} (v{q.version})
+                    </span>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${due.badgeClass}`}>
+                      {due.label}
+                    </span>
+                  </div>
+                  <p className="font-serif font-bold text-sm text-[#1C1B1A] mt-1 truncate">
+                    {q.customerName}
+                  </p>
+                  {q.customerPhone && q.customerPhone !== '-' && (
+                    <p className="text-[11px] font-mono text-[#6B6864] flex items-center gap-1">
+                      <Phone className="w-3 h-3" /> {q.customerPhone}
+                    </p>
+                  )}
+                  {q.lastFollowUpNote && (
+                    <p className="text-[11px] text-[#6B6864] mt-1.5 line-clamp-2">
+                      {q.lastFollowUpNote}
+                    </p>
+                  )}
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E7E5E2]">
+                  <span className="font-mono font-bold text-xs text-[#1E3A5F]">
+                    ₹{q.totalAmount.toLocaleString('en-IN')}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setFollowUpQuoteId(q.id)}
+                      className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] border border-[#FCD34D] flex items-center gap-1 cursor-pointer"
+                    >
+                      <MessageSquarePlus className="w-3 h-3" />
+                      <span>Log</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onEditQuote(q.id)}
+                      className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white hover:bg-[#F0EFEA] text-[#1C1B1A] border border-[#E7E5E2] cursor-pointer"
+                    >
+                      Open
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Showroom Pipeline Breakdown Panel */}
       <div className="bg-white rounded-2xl border border-[#E7E5E2] shadow-[0_1px_3px_rgba(0,0,0,0.03)] p-6">
@@ -518,5 +673,22 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
       </div>
 
     </div>
+      {(() => {
+        const target = savedQuotes.find(q => q.id === followUpQuoteId);
+        return (
+          <FollowUpModal
+            isOpen={!!target}
+            onClose={() => setFollowUpQuoteId(null)}
+            quoteNumber={target?.quoteNumber || ''}
+            customerName={target?.customerName || ''}
+            currentStage={target?.pipelineStatus}
+            currentNextFollowUpDate={target?.nextFollowUpDate}
+            onSubmit={payload =>
+              target ? handleSaveHomeFollowUp(target.id, payload) : Promise.resolve()
+            }
+          />
+        );
+      })()}
+    </>
   );
 };
