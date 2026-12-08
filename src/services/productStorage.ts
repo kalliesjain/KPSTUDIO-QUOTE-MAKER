@@ -236,20 +236,34 @@ export async function syncProductsToFirestore(
     if (clean) cleanProducts.push(clean);
   }
 
-  // Update in-memory catalog and IndexedDB FIRST so products are IMMEDIATELY available
+  // Update in-memory catalog and IndexedDB FIRST so products are IMMEDIATELY available,
+  // while preserving existing photo/feature metadata on updated SKUs.
   const currentCatalog = getAllGroheProducts();
   const existingMap = new Map(currentCatalog.map(p => [normalizeCode(p.skuCode), p]));
-  cleanProducts.forEach(p => {
+  const enrichedProducts: GroheProduct[] = cleanProducts.map(p => {
+    const key = normalizeCode(p.skuCode);
+    const existing = key ? existingMap.get(key) : undefined;
+    if (!existing) return p;
+    return {
+      ...p,
+      hasPhoto: p.hasPhoto ?? existing.hasPhoto,
+      imageUrl: p.imageUrl || existing.imageUrl,
+      features: (p.features && p.features.length > 0) ? p.features : existing.features,
+      finish: p.finish || existing.finish,
+    };
+  });
+
+  enrichedProducts.forEach(p => {
     const key = normalizeCode(p.skuCode);
     if (key) existingMap.set(key, p);
   });
   const merged = Array.from(existingMap.values());
   firestoreProductsCache = merged;
-  await saveCatalogToIndexedDb(cleanProducts);
+  await saveCatalogToIndexedDb(enrichedProducts);
   notifyProductsUpdate();
 
-  // Sync to Firestore in batches
-  const result = await saveProductsToFirestore(cleanProducts, onProgress);
+  // Sync to cloud database in batches
+  const result = await saveProductsToFirestore(enrichedProducts, onProgress);
   if (result.count > 0) {
     // Advance sync cursor without re-reading the entire 7,000+ SKU collection
     setCatalogLastSyncIso(new Date().toISOString());
@@ -435,58 +449,84 @@ export function parseCsvProductList(csvText: string, fileName?: string): { produ
   }
 
   // Strip leading UTF-8 BOM if present
-  let cleanText = csvText.replace(/^\uFEFF/, '').trim();
-  const lines = cleanText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-
-  if (lines.length === 0) {
+  const cleanText = csvText.replace(/^\uFEFF/, '').trim();
+  if (!cleanText) {
     return { products: [], count: 0, errors: ['CSV file is empty.'] };
   }
 
-  // Determine delimiter (, or \t or ;)
-  const firstLine = lines[0];
-  let delimiter = ',';
-  if (firstLine.includes('\t')) delimiter = '\t';
-  else if (firstLine.includes(';') && !firstLine.includes(',')) delimiter = ';';
-
-  // Helper to split row handling quotes safely (handles embedded quotes like 1/2" or 24")
-  const parseRow = (line: string): string[] => {
-    const result: string[] = [];
+  // RFC-4180 CSV/TSV parser that preserves multi-line quoted headers/cells (e.g. "Price Segment\nFY'24")
+  const parseCsvRows = (text: string, sep: string): string[][] => {
+    const parsedRows: string[][] = [];
+    let currentRow: string[] = [];
     let current = '';
     let inQuotes = false;
 
-    for (let i = 0; i < line.length; i++) {
-      const char = line[i];
-      const nextChar = i + 1 < line.length ? line[i + 1] : '';
+    for (let i = 0; i < text.length; i++) {
+      const char = text[i];
+      const nextChar = i + 1 < text.length ? text[i + 1] : '';
 
       if (char === '"') {
         if (inQuotes && nextChar === '"') {
           current += '"';
-          i++; // skip next quote
-        } else if (!inQuotes && (current.length === 0 || line[i - 1] === delimiter)) {
+          i++;
+        } else if (!inQuotes && (current.length === 0 || text[i - 1] === sep || text[i - 1] === '\n' || text[i - 1] === '\r')) {
           inQuotes = true;
-        } else if (inQuotes && (nextChar === delimiter || i === line.length - 1)) {
+        } else if (inQuotes && (nextChar === sep || nextChar === '\r' || nextChar === '\n' || i === text.length - 1)) {
           inQuotes = false;
         } else {
           current += '"';
         }
-      } else if (char === delimiter && !inQuotes) {
-        result.push(current.trim().replace(/^"|"$/g, ''));
+      } else if (char === sep && !inQuotes) {
+        currentRow.push(current.trim().replace(/^"|"$/g, ''));
+        current = '';
+      } else if ((char === '\r' || char === '\n') && !inQuotes) {
+        if (char === '\r' && nextChar === '\n') i++;
+        currentRow.push(current.trim().replace(/^"|"$/g, ''));
+        if (currentRow.some(cell => cell.length > 0)) {
+          parsedRows.push(currentRow);
+        }
+        currentRow = [];
         current = '';
       } else {
         current += char;
       }
     }
-    result.push(current.trim().replace(/^"|"$/g, ''));
-    return result;
+
+    currentRow.push(current.trim().replace(/^"|"$/g, ''));
+    if (currentRow.some(cell => cell.length > 0)) {
+      parsedRows.push(currentRow);
+    }
+    return parsedRows;
   };
 
-  const rows = lines.map(parseRow);
+  // Detect delimiter from sample before header
+  const headerSample = cleanText.slice(0, 2000);
+  let delimiter = ',';
+  if (headerSample.includes('\t') && !headerSample.includes(',')) delimiter = '\t';
+  else if (headerSample.includes(';') && !headerSample.includes(',')) delimiter = ';';
+
+  const rows = parseCsvRows(cleanText, delimiter);
   if (rows.length === 0) {
     return { products: [], count: 0, errors: ['No valid rows found in CSV.'] };
   }
 
+  // Locate actual header row (skipping banner titles or blank lookup templates)
+  let headerRowIdx = 0;
+  for (let r = 0; r < Math.min(200, rows.length); r++) {
+    const joined = rows[r].map(h => h.toLowerCase().replace(/[^a-z0-9]/g, '')).join('|');
+    const hasCoreCols =
+      (joined.includes('material') || joined.includes('sku') || joined.includes('code')) &&
+      (joined.includes('mrp') || joined.includes('matdesc') || joined.includes('description'));
+    if (!hasCoreCols) continue;
+    // Skip empty Grohe template blocks whose rows start with "-"
+    const nextRow = rows[r + 1];
+    if (nextRow && nextRow.filter(c => c === '-').length >= 5) continue;
+    headerRowIdx = r;
+    break;
+  }
+
   // Analyze headers with strict priority
-  const rawHeaders = rows[0];
+  const rawHeaders = rows[headerRowIdx];
   const headerRow = rawHeaders.map(h => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
   
   let skuIdx = -1;
@@ -497,6 +537,7 @@ export function parseCsvProductList(csvText: string, fileName?: string): { produ
   let groupIdx = -1;
   let segmentIdx = -1;
   let typeIdx = -1;
+  let typeGroupIdx = -1;
   let originIdx = -1;
   let statusIdx = -1;
 
@@ -506,28 +547,33 @@ export function parseCsvProductList(csvText: string, fileName?: string): { produ
     if (/^(brand|brandname|make|manufacturer|company)$/.test(col) || col.includes('brand')) {
       if (brandIdx === -1) brandIdx = idx;
     }
-    // 1. Price Segment (e.g. "Price Segment", "Segment", "Price Tier", "Pricing Group", "Price_Segment")
+    // 1. Price Segment (e.g. "Price Segment", "Price Segment\nFY'24", "Segment", "Price Tier")
     else if (/^(pricesegment|segment|priceseg|seg|pricingtier|tier|pricecat|pricecategory|segmentgroup|gradesegment)$/.test(col) ||
         (col.includes('segment') && !col.includes('mrp'))) {
       if (segmentIdx === -1) segmentIdx = idx;
     }
-    // 2. Collection / Design Group (e.g. "Design Group", "Design_Group", "Collection", "Family", "Series")
-    else if (/^(designgroup|group|collection|family|series|range|prodgroup|productgroup|brandseries)$/.test(col) ||
-             (col.includes('collection') || col.includes('family') || col.includes('series') || (col.includes('group') && !col.includes('price')))) {
+    // 2. Collection / Design Group (e.g. "Design Group", "Design Group (a)", "Collection", "Family")
+    else if (/^(designgroup|designgroupa|group|collection|family|series|range|prodgroup|productgroup|brandseries)$/.test(col) ||
+             col.startsWith('designgroup') ||
+             col.includes('collection') || col.includes('family') || col.includes('series') ||
+             (col.includes('group') && !col.includes('price') && !col.includes('type'))) {
       if (groupIdx === -1) groupIdx = idx;
     }
-    // 3. Dealer Price (DP / Cost / Net / "DP", "Dealer_Price")
-    else if (/^(dp|dealerprice|dealer_price|dealer|netprice|net_price|costprice|cost_price|cost|tradeprice|netrate|shwroomprice)$/.test(col) ||
-             (col.includes('dealer') || col.includes('netprice') || col.includes('costprice'))) {
+    // 3. Dealer Price (DP / DP in INR / Dealer_Price)
+    else if (/^(dp|dpinr|dpininr|dealerprice|dealer_price|dealer|netprice|net_price|costprice|cost_price|cost|tradeprice|netrate|shwroomprice)$/.test(col) ||
+             col.startsWith('dpin') || col.includes('dealer') || col.includes('netprice') || col.includes('costprice')) {
       if (dpIdx === -1) dpIdx = idx;
     }
-    // 4. Description / Name ("Description", "Item_Description", "Product_Name")
-    else if (/^(desc|description|productdescription|itemdescription|itemname|productname|title|details|itemdesc|prodname)$/.test(col) ||
+    // 4. Description / Name ("Description", "Mat Desc", "Item_Description", "Product_Name")
+    else if (/^(desc|description|matdesc|materialdesc|materialdescription|productdescription|itemdescription|itemname|productname|title|details|itemdesc|prodname)$/.test(col) ||
              col.includes('description') || col.includes('productname')) {
-      if (descIdx === -1) descIdx = idx;
+      if (descIdx === -1 || col === 'matdesc' || col === 'description') descIdx = idx;
     }
-    // 5. Product Category / Type ("Product_Type", "Category", "Product_Type_Group")
-    else if (/^(producttype|producttypegroup|type|category|itemcategory|productcategory|subcat|subcategory)$/.test(col) ||
+    // 5. Product Type Group / Product Category ("Product Type Group", "Product_Type", "Category")
+    else if (/^(producttypegroup|categorygroup|typegroup|prodtypegroup)$/.test(col)) {
+      if (typeGroupIdx === -1) typeGroupIdx = idx;
+    }
+    else if (/^(producttype|type|category|itemcategory|productcategory|subcat|subcategory)$/.test(col) ||
              col.includes('category') || col.includes('producttype')) {
       if (typeIdx === -1) typeIdx = idx;
     }
@@ -541,10 +587,10 @@ export function parseCsvProductList(csvText: string, fileName?: string): { produ
              col.includes('status') || col.includes('lifecycle')) {
       if (statusIdx === -1) statusIdx = idx;
     }
-    // 8. SKU / Article Code ("SKU_Code", "SKU", "Article_No", "Material")
-    else if (/^(sku|skucode|partno|partnumber|articleno|articlenumber|itemcode|itemno|matno|material|materialno|sapcode|sapno|modelno|model|productcode|code|refno|catno|catalognumber)$/.test(col) ||
+    // 8. SKU / Article Code ("SKU_Code", "SKU", "Article_No", "Material", "TRIM")
+    else if (/^(sku|skucode|partno|partnumber|articleno|articlenumber|itemcode|itemno|matno|material|materialcode|materialno|sapcode|sapno|modelno|model|productcode|code|refno|catno|catalognumber|trim)$/.test(col) ||
              col.includes('sku') || col.includes('article') || col.includes('itemcode') || col.includes('partno')) {
-      if (skuIdx === -1) skuIdx = idx;
+      if (skuIdx === -1 || col === 'material' || col === 'skucode') skuIdx = idx;
     }
   });
 
@@ -552,7 +598,7 @@ export function parseCsvProductList(csvText: string, fileName?: string): { produ
   headerRow.forEach((col, idx) => {
     if (idx === segmentIdx || idx === groupIdx || idx === dpIdx || idx === descIdx || idx === skuIdx || idx === brandIdx) return;
 
-    if (/^(mrp|listprice|grossprice|retailprice|unitprice|mrp_inr|mrpinr|mrprupees|mrpamount|priceinr|pricers|salesprice|rate|grossrate|mrpnet)$/.test(col) ||
+    if (/^(mrp|listprice|grossprice|retailprice|unitprice|mrp_inr|mrpinr|mrpininr|mrprupees|mrpamount|priceinr|pricers|salesprice|rate|grossrate|mrpnet)$/.test(col) ||
         col.startsWith('mrp') || col.includes('mrp') || col.includes('listprice') || col.includes('grossprice') || col.includes('retailprice')) {
       if (mrpIdx === -1) mrpIdx = idx;
     } else if (mrpIdx === -1 && (col === 'price' || col === 'unitrate' || col === 'amount' || col === 'rate') && idx !== segmentIdx) {
@@ -561,7 +607,7 @@ export function parseCsvProductList(csvText: string, fileName?: string): { produ
   });
 
   const hasHeaders = skuIdx !== -1 || descIdx !== -1 || mrpIdx !== -1;
-  const startRowIdx = hasHeaders ? 1 : 0;
+  const startRowIdx = hasHeaders ? headerRowIdx + 1 : 0;
   const sampleRows = rows.slice(startRowIdx, Math.min(startRowIdx + 20, rows.length));
 
   // Helper to cleanly extract price numbers from strings
@@ -633,6 +679,7 @@ export function parseCsvProductList(csvText: string, fileName?: string): { produ
     const rawGroup = groupIdx >= 0 ? row[groupIdx] || '' : '';
     const rawSegment = segmentIdx >= 0 ? row[segmentIdx] || '' : '';
     const rawType = typeIdx >= 0 ? row[typeIdx] || '' : '';
+    const rawTypeGroup = typeGroupIdx >= 0 ? row[typeGroupIdx] || '' : '';
     const rawOrigin = originIdx >= 0 ? row[originIdx] || '' : '';
     const rawStatus = statusIdx >= 0 ? row[statusIdx] || '' : '';
 
@@ -661,10 +708,10 @@ export function parseCsvProductList(csvText: string, fileName?: string): { produ
       priceSegment: formattedSegment,
       mrp: mrp,
       dp: dp,
-      status: rawStatus.toLowerCase().includes('prun') ? 'Pruned' : 'Active',
+      status: rawStatus.toLowerCase().includes('pruned') ? 'Pruned' : 'Active',
       countryOfOrigin: (originIdx >= 0 && rawOrigin && String(rawOrigin).trim()) ? String(rawOrigin).trim() : undefined,
-      productType: rawType || 'Sanitaryware',
-      productTypeGroup: rawType || 'Sanitaryware'
+      productType: String(rawType || '').trim() || 'Sanitaryware',
+      productTypeGroup: String(rawTypeGroup || rawType || '').trim() || 'Sanitaryware'
     };
 
     const { clean } = sanitizeProductRecord(rawProduct);
@@ -690,28 +737,56 @@ export async function parseExcelProductList(buffer: ArrayBuffer | Uint8Array, fi
   try {
     const XLSX = await import('xlsx');
     const workbook = XLSX.read(buffer, { type: 'array' });
-    const sheetName = workbook.SheetNames[0];
-    if (!sheetName) {
-      return { products: [], count: 0, errors: ['No sheet found in Excel workbook.'] };
-    }
-    const worksheet = workbook.Sheets[sheetName];
-    // sheet_to_json with header: 1 returns 2D array of rows
-    const rawRows = XLSX.utils.sheet_to_json<any[]>(worksheet, { header: 1, defval: '' });
-    if (!rawRows || rawRows.length < 2) {
-      return { products: [], count: 0, errors: ['Excel worksheet has no data rows.'] };
-    }
-
-    // Find header row (usually row 0)
-    let headerRowIdx = 0;
-    for (let r = 0; r < Math.min(5, rawRows.length); r++) {
-      const row = rawRows[r];
-      if (Array.isArray(row)) {
-        const text = row.map(c => String(c || '').toLowerCase()).join(' ');
-        if (text.includes('sku') || text.includes('desc') || text.includes('mrp') || text.includes('code')) {
-          headerRowIdx = r;
-          break;
+    // Select the worksheet containing actual product rows (handles workbooks like Grohe MRP-DP Finder
+    // where sheet 0 is a lookup form and sheet 1 "Base File" holds the full price list).
+    const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const findHeaderIdx = (rows: any[][]): number => {
+      for (let r = 0; r < Math.min(10, rows.length); r++) {
+        const row = rows[r];
+        if (!Array.isArray(row)) continue;
+        const text = row.map(c => norm(String(c || ''))).join(' ');
+        if (
+          (text.includes('sku') || text.includes('material') || text.includes('code') || text.includes('matnr')) &&
+          (text.includes('desc') || text.includes('mrp'))
+        ) {
+          return r;
         }
       }
+      return 0;
+    };
+
+    let rawRows: any[][] = [];
+    let headerRowIdx = 0;
+    let bestScore = -1;
+
+    for (const sheetName of workbook.SheetNames) {
+      const worksheet = workbook.Sheets[sheetName];
+      if (!worksheet) continue;
+      const candidateRows = XLSX.utils.sheet_to_json<any[]>(worksheet, { header: 1, defval: '' });
+      if (!candidateRows || candidateRows.length < 2) continue;
+      const candHeaderIdx = findHeaderIdx(candidateRows);
+      // Sample up to 25 data rows after header to reject "-" placeholder finder sheets
+      let validDataRows = 0;
+      const sampleEnd = Math.min(candidateRows.length, candHeaderIdx + 26);
+      for (let r = candHeaderIdx + 1; r < sampleEnd; r++) {
+        const row = candidateRows[r];
+        if (!Array.isArray(row)) continue;
+        const nonPlaceholderCells = row.filter(c => {
+          const s = String(c ?? '').trim();
+          return s !== '' && s !== '-';
+        }).length;
+        if (nonPlaceholderCells >= 3) validDataRows++;
+      }
+      const score = validDataRows > 0 ? candidateRows.length + (sheetName.toLowerCase().includes('base') ? 10000 : 0) : 0;
+      if (score > bestScore) {
+        bestScore = score;
+        rawRows = candidateRows;
+        headerRowIdx = candHeaderIdx;
+      }
+    }
+
+    if (!rawRows || rawRows.length < 2) {
+      return { products: [], count: 0, errors: ['Excel worksheet has no data rows.'] };
     }
 
     const headers = (rawRows[headerRowIdx] || []).map(h => String(h || '').trim());
@@ -730,29 +805,26 @@ export async function parseExcelProductList(buffer: ArrayBuffer | Uint8Array, fi
     let colType = -1;
     let colTypeGroup = -1;
 
-    // Normalizer for header keys
-    const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
-
     // Pass 1: Exact / Specialized column names
     headers.forEach((h, idx) => {
       const n = norm(h);
       if (n === 'brand' || n === 'brandname' || n === 'make' || n === 'manufacturer' || n === 'company') {
         colBrand = idx;
-      } else if (n === 'skucode' || n === 'sku' || n === 'itemcode' || n === 'productcode' || n === 'matnr' || n === 'code') {
-        colSku = idx;
-      } else if (n === 'description' || n === 'itemdescription' || n === 'productname' || n === 'materialtext' || n === 'desc') {
-        colDesc = idx;
-      } else if (n === 'pricesegment' || n === 'segment' || n === 'priceseg' || n === 'tier') {
+      } else if (n === 'skucode' || n === 'sku' || n === 'itemcode' || n === 'productcode' || n === 'matnr' || n === 'material' || n === 'materialcode' || n === 'code' || n === 'trim') {
+        if (colSku === -1 || n === 'skucode' || n === 'material') colSku = idx;
+      } else if (n === 'description' || n === 'itemdescription' || n === 'matdesc' || n === 'materialdesc' || n === 'materialdescription' || n === 'productname' || n === 'materialtext' || n === 'desc') {
+        if (colDesc === -1 || n === 'matdesc' || n === 'description') colDesc = idx;
+      } else if (n === 'pricesegment' || n === 'segment' || n === 'priceseg' || n === 'tier' || n.startsWith('pricesegment')) {
         colSegment = idx;
-      } else if (n === 'designgroup' || n === 'group' || n === 'collection' || n === 'family') {
+      } else if (n === 'designgroup' || n === 'designgroupa' || n === 'group' || n === 'collection' || n === 'family' || n.startsWith('designgroup')) {
         colGroup = idx;
       } else if (n === 'producttype' || n === 'category' || n === 'prodtype') {
         colType = idx;
       } else if (n === 'producttypegroup' || n === 'categorygroup' || n === 'typegroup' || n === 'prodtypegroup') {
         colTypeGroup = idx;
-      } else if (n === 'mrp' || n === 'mrpinr' || n === 'listprice' || n === 'grossprice' || n === 'retailprice') {
+      } else if (n === 'mrp' || n === 'mrpinr' || n === 'mrpininr' || n === 'listprice' || n === 'grossprice' || n === 'retailprice') {
         colMrp = idx;
-      } else if (n === 'dp' || n === 'dpinr' || n === 'dealerprice' || n === 'netprice' || n === 'distributorprice') {
+      } else if (n === 'dp' || n === 'dpinr' || n === 'dpininr' || n === 'dealerprice' || n === 'netprice' || n === 'distributorprice') {
         colDp = idx;
       } else if (n === 'countryoforigin' || n === 'origin' || n === 'coo' || n === 'madein') {
         colOrigin = idx;
@@ -769,7 +841,7 @@ export async function parseExcelProductList(buffer: ArrayBuffer | Uint8Array, fi
       if (colBrand === -1 && n.includes('brand')) {
         colBrand = idx;
       }
-      if (colSku === -1 && (n.includes('sku') || (n.includes('code') && !n.includes('color') && !n.includes('post')))) {
+      if (colSku === -1 && (n.includes('sku') || n.includes('material') || (n.includes('code') && !n.includes('color') && !n.includes('post') && !n.includes('hsn')))) {
         colSku = idx;
       }
       if (colDesc === -1 && (n.includes('desc') || n.includes('name') || n.includes('title'))) {
@@ -778,11 +850,14 @@ export async function parseExcelProductList(buffer: ArrayBuffer | Uint8Array, fi
       if (colMrp === -1 && (n.includes('mrp') || n.includes('gross') || n.includes('list'))) {
         colMrp = idx;
       }
-      if (colDp === -1 && (n.includes('dealer') || n === 'dp' || n.includes('trade'))) {
+      if (colDp === -1 && (n.includes('dealer') || n === 'dp' || n.startsWith('dpin') || n.includes('trade'))) {
         colDp = idx;
       }
       if (colSegment === -1 && (n.includes('segment') || n.includes('tier'))) {
         colSegment = idx;
+      }
+      if (colGroup === -1 && (n.includes('designgroup') || n.includes('collection') || n.includes('series'))) {
+        colGroup = idx;
       }
     });
 
@@ -812,6 +887,7 @@ export async function parseExcelProductList(buffer: ArrayBuffer | Uint8Array, fi
       const rawGroupVal = colGroup >= 0 ? row[colGroup] : '';
       const rawSegmentVal = colSegment >= 0 ? row[colSegment] : '';
       const rawTypeVal = colType >= 0 ? row[colType] : '';
+      const rawTypeGroupVal = colTypeGroup >= 0 ? row[colTypeGroup] : '';
       const rawOriginVal = colOrigin >= 0 ? row[colOrigin] : '';
       const rawStatusVal = colStatus >= 0 ? row[colStatus] : '';
 
@@ -847,10 +923,10 @@ export async function parseExcelProductList(buffer: ArrayBuffer | Uint8Array, fi
         priceSegment: formattedSegment,
         mrp: mrp,
         dp: dp,
-        status: String(rawStatusVal || '').toLowerCase().includes('prun') ? 'Pruned' : 'Active',
+        status: String(rawStatusVal || '').toLowerCase().includes('pruned') ? 'Pruned' : 'Active',
         countryOfOrigin: rawOrigin,
         productType: String(rawTypeVal || '').trim() || 'Sanitaryware',
-        productTypeGroup: String(rawTypeVal || '').trim() || 'Sanitaryware'
+        productTypeGroup: String(rawTypeGroupVal || rawTypeVal || '').trim() || 'Sanitaryware'
       };
 
       const { clean } = sanitizeProductRecord(rawProduct);
