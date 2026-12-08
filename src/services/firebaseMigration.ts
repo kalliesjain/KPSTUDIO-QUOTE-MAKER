@@ -16,60 +16,72 @@ export interface MigrationReport {
   warnings: string[];
 }
 
+function safeIsoDate(val: any, fallback?: string): string {
+  const fb = fallback || new Date().toISOString();
+  if (!val || typeof val !== 'string') return fb;
+  const trimmed = val.trim();
+  if (!trimmed) return fb;
+  const d = new Date(trimmed);
+  return isNaN(d.getTime()) ? fb : d.toISOString();
+}
+
 function buildQuotationRow(qRaw: any, idFallback: string) {
   const q: Quotation = normalizeQuote({ ...qRaw, id: qRaw?.id || idFallback });
   const totals = calculateQuoteTotals(q);
   const normPipeline = normalizePipelineStatus(q.pipelineStatus || 'Draft');
+  const createdAt = safeIsoDate(q.createdAt);
+  const updatedAt = safeIsoDate(q.updatedAt, createdAt);
+
   return {
-    id: q.id,
-    quote_number: q.quoteNumber || 'KPS/DRAFT',
-    version: Number(q.version) || 1,
-    revision_note: q.revisionNote || '',
-    customer_name: q.customer?.name || 'Unnamed Customer',
-    customer_phone: q.customer?.phone || '-',
-    architect_name: q.customer?.architectName || '',
-    project_address: q.customer?.projectAddress || '',
-    total_amount: Math.round(totals.finalNetPayable),
-    total_mrp: Math.round(totals.totalMrp),
-    item_count: totals.totalItemsCount,
-    sales_executive: q.salesExecutive || q.userEmail || 'Team Member',
-    user_id: q.userId || '',
-    user_email: q.userEmail || '',
-    status: q.status || 'draft',
-    pipeline_status: normPipeline,
+    id: String(q.id || idFallback),
+    quote_number: String(q.quoteNumber || 'KPS/DRAFT'),
+    version: Math.max(1, Math.round(Number(q.version) || 1)),
+    revision_note: String(q.revisionNote || ''),
+    customer_name: String(q.customer?.name || 'Unnamed Customer'),
+    customer_phone: String(q.customer?.phone || '-'),
+    architect_name: String(q.customer?.architectName || ''),
+    project_address: String(q.customer?.projectAddress || ''),
+    total_amount: Math.round(Number(totals.finalNetPayable) || 0),
+    total_mrp: Math.round(Number(totals.totalMrp) || 0),
+    item_count: Math.round(Number(totals.totalItemsCount) || 0),
+    sales_executive: String(q.salesExecutive || q.userEmail || 'Team Member'),
+    user_id: String(q.userId || ''),
+    user_email: String(q.userEmail || ''),
+    status: String(q.status || 'draft'),
+    pipeline_status: String(normPipeline),
     archived: q.archived === true || q.status === 'archived',
-    next_follow_up_date: q.nextFollowUpDate || '',
-    last_follow_up_at: q.lastFollowUpAt || '',
-    last_follow_up_note: q.lastFollowUpNote || '',
-    last_follow_up_by: q.lastFollowUpBy || '',
+    next_follow_up_date: String(q.nextFollowUpDate || ''),
+    last_follow_up_at: String(q.lastFollowUpAt || ''),
+    last_follow_up_note: String(q.lastFollowUpNote || ''),
+    last_follow_up_by: String(q.lastFollowUpBy || ''),
     payload: q,
-    created_at: q.createdAt || new Date().toISOString(),
-    updated_at: q.updatedAt || q.createdAt || new Date().toISOString()
+    created_at: createdAt,
+    updated_at: updatedAt
   };
 }
 
 function buildProductRow(prod: GroheProduct, docIdOverride?: string) {
   const cleanSku = prod.skuCode.trim();
-  const docId = docIdOverride || cleanSku.replace(/[\/\.#$\[\]\s]/g, '_');
+  const docId = (docIdOverride || cleanSku.replace(/[\/\.#$\[\]\s]/g, '_')).trim();
   return {
     doc_id: docId,
     sku_code: cleanSku,
-    description: prod.description || '',
-    design_group: prod.designGroup || '',
-    brand: prod.brand || null,
-    price_segment: prod.priceSegment || null,
+    description: String(prod.description || ''),
+    design_group: String(prod.designGroup || ''),
+    brand: prod.brand ? String(prod.brand) : null,
+    price_segment: prod.priceSegment ? String(prod.priceSegment) : null,
     mrp: Number(prod.mrp) || 0,
     dp: Number(prod.dp) || 0,
-    status: prod.status || 'Active',
-    country_of_origin: prod.countryOfOrigin || null,
-    product_type: prod.productType || null,
-    product_type_group: prod.productTypeGroup || null,
-    finish: prod.finish || null,
-    image_url: prod.imageUrl || null,
+    status: String(prod.status || 'Active'),
+    country_of_origin: prod.countryOfOrigin ? String(prod.countryOfOrigin) : null,
+    product_type: prod.productType ? String(prod.productType) : null,
+    product_type_group: prod.productTypeGroup ? String(prod.productTypeGroup) : null,
+    finish: prod.finish ? String(prod.finish) : null,
+    image_url: prod.imageUrl ? String(prod.imageUrl) : null,
     has_photo: Boolean(prod.hasPhoto),
     features: Array.isArray(prod.features) ? prod.features : [],
-    uploaded_by: prod.uploadedBy || null,
-    updated_at: prod.updatedAt || new Date().toISOString()
+    uploaded_by: prod.uploadedBy ? String(prod.uploadedBy) : null,
+    updated_at: safeIsoDate(prod.updatedAt)
   };
 }
 
@@ -92,11 +104,19 @@ export async function syncLocalBrowserCacheToSupabase(
   onProgress?.('Checking browser IndexedDB catalog...');
   const localProducts = await loadCatalogFromIndexedDb();
   if (localProducts.length > 0) {
-    for (let i = 0; i < localProducts.length; i += 400) {
-      const chunk = localProducts.slice(i, i + 400);
-      onProgress?.(`Uploading cached SKUs (${Math.min(i + chunk.length, localProducts.length)}/${localProducts.length})...`);
-      const rows = chunk.map((p) => buildProductRow(p));
-      const { error } = await supabase.from('products').upsert(rows, { onConflict: 'doc_id' });
+    const productMap = new Map<string, any>();
+    for (const p of localProducts) {
+      const row = buildProductRow(p);
+      if (row.doc_id) productMap.set(row.doc_id, row);
+    }
+    const dedupProducts = Array.from(productMap.values());
+
+    for (let i = 0; i < dedupProducts.length; i += 400) {
+      const chunk = dedupProducts.slice(i, i + 400);
+      onProgress?.(
+        `Uploading cached SKUs (${Math.min(i + chunk.length, dedupProducts.length)}/${dedupProducts.length})...`
+      );
+      const { error } = await supabase.from('products').upsert(chunk, { onConflict: 'doc_id' });
       if (error) {
         report.warnings.push(`Products batch ${i}: ${error.message}`);
       } else {
@@ -156,7 +176,16 @@ export async function migrateAllFirebaseDataToSupabase(
     await signInWithPopup(auth, googleProvider);
   }
 
-  onProgress?.(`Connected as ${auth.currentUser?.email}. Reading Firebase collections...`);
+  onProgress?.(`Connected as ${auth.currentUser?.email}. Checking existing Supabase team profiles...`);
+
+  // Fetch existing Supabase users so we don't overwrite real Supabase Auth UUIDs on email conflicts
+  const existingUidByEmail = new Map<string, string>();
+  const { data: existingSupaUsers } = await supabase.from('team_users').select('uid, email');
+  for (const row of existingSupaUsers || []) {
+    if (row.email && row.uid) {
+      existingUidByEmail.set(String(row.email).toLowerCase().trim(), String(row.uid));
+    }
+  }
 
   // 1. Users
   onProgress?.('Reading team users from Firebase...');
@@ -166,15 +195,17 @@ export async function migrateAllFirebaseDataToSupabase(
     const email = (u.email || '').toLowerCase().trim();
     if (!email) continue;
     const isRoot = email === 'kalliesjn007@gmail.com';
+    const uid = existingUidByEmail.get(email) || u.uid || docSnap.id;
+
     const { error } = await supabase.from('team_users').upsert(
       {
-        uid: u.uid || docSnap.id,
+        uid,
         email,
         display_name: u.displayName || email.split('@')[0],
         role: isRoot ? 'admin' : u.role || 'sales_executive',
         status: isRoot ? 'active' : u.status || 'pending',
-        created_at: u.createdAt || new Date().toISOString(),
-        approved_at: u.approvedAt || (isRoot ? new Date().toISOString() : null),
+        created_at: safeIsoDate(u.createdAt),
+        approved_at: u.approvedAt ? safeIsoDate(u.approvedAt) : isRoot ? new Date().toISOString() : null,
         approved_by: u.approvedBy || (isRoot ? 'System Bootstrap' : null)
       },
       { onConflict: 'email' }
@@ -208,7 +239,12 @@ export async function migrateAllFirebaseDataToSupabase(
   // 3. Quotations
   onProgress?.('Reading quotations & follow-ups from Firebase...');
   const quotesSnap = await getDocs(collection(db, 'quotations'));
-  const quoteRows = quotesSnap.docs.map((d) => buildQuotationRow(d.data(), d.id));
+  const quoteMap = new Map<string, any>();
+  for (const d of quotesSnap.docs) {
+    const row = buildQuotationRow(d.data(), d.id);
+    quoteMap.set(row.id, row);
+  }
+  const quoteRows = Array.from(quoteMap.values());
   for (let i = 0; i < quoteRows.length; i += 25) {
     const chunk = quoteRows.slice(i, i + 25);
     const { error } = await supabase.from('quotations').upsert(chunk, { onConflict: 'id' });
@@ -222,17 +258,22 @@ export async function migrateAllFirebaseDataToSupabase(
   // 4. Products
   onProgress?.('Reading product catalog from Firebase...');
   const productsSnap = await getDocs(collection(db, 'products'));
-  const validProducts: GroheProduct[] = [];
-  const productRows: any[] = [];
+  const validProductsMap = new Map<string, GroheProduct>();
+  const productRowMap = new Map<string, any>();
+
   for (const docSnap of productsSnap.docs) {
     const raw = docSnap.data() as GroheProduct;
     const { clean } = sanitizeProductRecord(raw);
     if (clean) {
-      validProducts.push(clean);
-      productRows.push(buildProductRow(clean, docSnap.id));
+      const row = buildProductRow(clean, docSnap.id);
+      if (row.doc_id) {
+        productRowMap.set(row.doc_id, row);
+        validProductsMap.set(clean.skuCode.trim().toUpperCase(), clean);
+      }
     }
   }
 
+  const productRows = Array.from(productRowMap.values());
   for (let i = 0; i < productRows.length; i += 400) {
     const chunk = productRows.slice(i, i + 400);
     onProgress?.(
@@ -246,6 +287,7 @@ export async function migrateAllFirebaseDataToSupabase(
     }
   }
 
+  const validProducts = Array.from(validProductsMap.values());
   if (validProducts.length > 0) {
     await saveCatalogToIndexedDb(validProducts).catch(() => {});
     clearCatalogLastSyncIso();
@@ -255,18 +297,20 @@ export async function migrateAllFirebaseDataToSupabase(
   // 5. Product Photos
   onProgress?.('Reading uploaded SKU photos from Firebase...');
   const photosSnap = await getDocs(collection(db, 'productPhotos'));
-  const photoRows = photosSnap.docs.map((d) => {
+  const photoRowMap = new Map<string, any>();
+  for (const d of photosSnap.docs) {
     const data = d.data() || {};
-    return {
+    photoRowMap.set(d.id, {
       sku_key: d.id,
       sku_code: String(data.skuCode || d.id),
       photo_data: data.photoData || null,
       image_url: data.imageUrl || null,
       uploaded_by: data.uploadedBy || null,
       size_bytes: typeof data.sizeBytes === 'number' ? data.sizeBytes : null,
-      updated_at: data.updatedAt || new Date().toISOString()
-    };
-  });
+      updated_at: safeIsoDate(data.updatedAt)
+    });
+  }
+  const photoRows = Array.from(photoRowMap.values());
 
   for (let i = 0; i < photoRows.length; i += 40) {
     const chunk = photoRows.slice(i, i + 40);
