@@ -33,7 +33,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
           </div>
           <div>
             <h3 className="text-base font-bold text-white tracking-tight">Authenticating Session...</h3>
-            <p className="text-xs text-slate-400 mt-1">Verifying team credentials with secure Firebase Cloud</p>
+            <p className="text-xs text-slate-400 mt-1">Verifying team credentials with secure Supabase Cloud</p>
           </div>
         </div>
       </div>
@@ -107,19 +107,15 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     } catch (err: any) {
       console.error('Auth error:', err);
       let msg = err.message || 'Authentication failed. Please check your credentials.';
-      if (
-        err.code === 'auth/invalid-credential' || 
-        err.code === 'auth/wrong-password' || 
-        err.code === 'auth/user-not-found' ||
-        err.code === 'auth/invalid-login-credentials'
-      ) {
+      const rawLower = msg.toLowerCase();
+      if (rawLower.includes('invalid login credentials')) {
         msg = 'Invalid email or password. If you do not have an account yet, click "Create Team Account" below.';
-      } else if (err.code === 'auth/email-already-in-use') {
+      } else if (rawLower.includes('already registered')) {
         msg = 'An account with this email already exists. Please sign in instead.';
-      } else if (err.code === 'auth/weak-password') {
+      } else if (rawLower.includes('password should be at least')) {
         msg = 'Password should be at least 6 characters.';
-      } else if (err.code === 'auth/network-request-failed') {
-        msg = 'Unable to connect to Firebase — please check your internet connection and try again.';
+      } else if (rawLower.includes('failed to fetch') || rawLower.includes('network')) {
+        msg = 'Unable to connect to Supabase — please check your internet connection and try again.';
       }
       setError(msg);
     } finally {
@@ -167,7 +163,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
 
           <p className="text-xs text-slate-300 mt-2 flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>Strict Firebase Authentication required to access pricing & quotes.</span>
+            <span>Strict Supabase Authentication required to access pricing & quotes.</span>
           </p>
         </div>
 
@@ -309,7 +305,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
           </button>
 
           <div className="mt-5 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
-            <span>Secure Firebase Cloud Auth</span>
+            <span>Secure Supabase Cloud Auth</span>
             <span className="text-emerald-600 font-semibold flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
               Protected Portal

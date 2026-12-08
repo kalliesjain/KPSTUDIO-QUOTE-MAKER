@@ -314,7 +314,7 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
               <div className="flex items-center space-x-2.5">
                 <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
                 <p className="text-amber-900 leading-relaxed">
-                  <strong>Cloud Catalog Sync Paused:</strong> Firebase shared quota is temporarily busy. Your catalog is safe in Cloud DB—click Retry Sync or upgrade the database in Firebase Console.
+                  <strong>Cloud Catalog Sync Paused:</strong> Cloud database connection is temporarily busy. Your catalog is safe in Cloud DB—click Retry Sync to refresh.
                 </p>
               </div>
               <button

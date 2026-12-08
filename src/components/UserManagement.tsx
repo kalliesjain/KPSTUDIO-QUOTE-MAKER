@@ -11,11 +11,9 @@ import {
   Shield, 
   Mail 
 } from 'lucide-react';
-import { collection, onSnapshot, doc, updateDoc } from 'firebase/firestore';
-
-import { db } from '../services/firebase';
+import { supabase } from '../services/supabase';
 import { TeamUserProfile } from '../types';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, mapRowToTeamUserProfile } from '../context/AuthContext';
 
 export const UserManagement: React.FC = () => {
   const { currentUser, userProfile } = useAuth();
@@ -28,25 +26,48 @@ export const UserManagement: React.FC = () => {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    const unsubscribe = onSnapshot(collection(db, 'users'), (snapshot) => {
-      const list: TeamUserProfile[] = [];
-      snapshot.forEach((docSnap) => {
-        list.push(docSnap.data() as TeamUserProfile);
-      });
-      // Sort: pending first, then by createdAt desc
-      list.sort((a, b) => {
-        if (a.status === 'pending' && b.status !== 'pending') return -1;
-        if (a.status !== 'pending' && b.status === 'pending') return 1;
-        return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
-      });
-      setUsers(list);
-      setLoading(false);
-    }, (err) => {
-      console.error('Failed to subscribe to users:', err);
-      setLoading(false);
-    });
+    let mounted = true;
 
-    return () => unsubscribe();
+    const loadUsers = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('team_users')
+          .select('*');
+        if (error) throw error;
+
+        const list = (data || []).map(mapRowToTeamUserProfile);
+        list.sort((a, b) => {
+          if (a.status === 'pending' && b.status !== 'pending') return -1;
+          if (a.status !== 'pending' && b.status === 'pending') return 1;
+          return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+        });
+        if (mounted) {
+          setUsers(list);
+          setLoading(false);
+        }
+      } catch (err) {
+        console.error('Failed to load users:', err);
+        if (mounted) setLoading(false);
+      }
+    };
+
+    loadUsers();
+
+    const channel = supabase
+      .channel('team_users_management')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'team_users' },
+        () => {
+          loadUsers();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      mounted = false;
+      supabase.removeChannel(channel).catch(() => {});
+    };
   }, []);
 
   const handleUpdateStatus = async (targetUser: TeamUserProfile, newStatus: 'active' | 'disabled' | 'pending') => {
@@ -57,13 +78,35 @@ export const UserManagement: React.FC = () => {
 
     setActionLoadingId(targetUser.uid);
     try {
-      const userRef = doc(db, 'users', targetUser.uid);
-      const updateData: Partial<TeamUserProfile> = {
-        status: newStatus,
-        approvedAt: newStatus === 'active' ? new Date().toISOString() : targetUser.approvedAt,
-        approvedBy: newStatus === 'active' ? (currentUser?.displayName || currentUser?.email || 'Admin') : targetUser.approvedBy
-      };
-      await updateDoc(userRef, updateData);
+      const approvedAt = newStatus === 'active' ? new Date().toISOString() : targetUser.approvedAt || null;
+      const approvedBy =
+        newStatus === 'active'
+          ? currentUser?.displayName || currentUser?.email || 'Admin'
+          : targetUser.approvedBy || null;
+
+      const { error } = await supabase
+        .from('team_users')
+        .update({
+          status: newStatus,
+          approved_at: approvedAt,
+          approved_by: approvedBy
+        })
+        .eq('uid', targetUser.uid);
+
+      if (error) throw error;
+
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.uid === targetUser.uid
+            ? {
+                ...u,
+                status: newStatus,
+                approvedAt: approvedAt || undefined,
+                approvedBy: approvedBy || undefined
+              }
+            : u
+        )
+      );
       setStatusMessage(`User ${targetUser.email} status updated to ${newStatus.toUpperCase()}`);
       setTimeout(() => setStatusMessage(null), 3000);
     } catch (err: any) {
@@ -82,8 +125,16 @@ export const UserManagement: React.FC = () => {
 
     setActionLoadingId(targetUser.uid);
     try {
-      const userRef = doc(db, 'users', targetUser.uid);
-      await updateDoc(userRef, { role: newRole });
+      const { error } = await supabase
+        .from('team_users')
+        .update({ role: newRole })
+        .eq('uid', targetUser.uid);
+
+      if (error) throw error;
+
+      setUsers((prev) =>
+        prev.map((u) => (u.uid === targetUser.uid ? { ...u, role: newRole } : u))
+      );
       setStatusMessage(`User ${targetUser.email} role updated to ${newRole.replace('_', ' ').toUpperCase()}`);
       setTimeout(() => setStatusMessage(null), 3000);
     } catch (err: any) {

@@ -1,90 +1,55 @@
-import { 
-  collection, 
-  doc, 
-  setDoc, 
-  getDoc, 
-  getDocs, 
-  deleteDoc, 
-  updateDoc,
-  writeBatch,
-  onSnapshot,
-  query,
-  where
-} from 'firebase/firestore';
-import { db, auth } from './firebase';
-import { Quotation, SavedQuoteSummary, GroheProduct, ShowroomInfo, TeamUserProfile, PipelineStatus, FollowUpEntry } from '../types';
-import { 
-  DEFAULT_SHOWROOM_INFO, 
+import { supabase } from './supabase';
+import {
+  Quotation,
+  SavedQuoteSummary,
+  GroheProduct,
+  ShowroomInfo,
+  TeamUserProfile,
+  PipelineStatus,
+  FollowUpEntry
+} from '../types';
+import {
+  DEFAULT_SHOWROOM_INFO,
   createQuoteRevision,
   archiveQuotation as archiveQuotationInLocalStorage,
   updateQuotationPipelineStatus as updateQuotationPipelineStatusInLocalStorage,
   addFollowUpToQuotationLocal
 } from './storage';
-import { normalizeQuote, calculateQuoteTotals, sanitizeForFirestore } from '../utils/quoteUtils';
+import { normalizeQuote, calculateQuoteTotals } from '../utils/quoteUtils';
 import { normalizePipelineStatus } from '../utils/pipelineUtils';
 import { sanitizeProductRecord } from '../utils/productSanitizer';
-import { loadCatalogFromIndexedDb, saveCatalogToIndexedDb } from './catalogIndexedDb';
+import { loadCatalogFromIndexedDb, saveCatalogToIndexedDb, clearCatalogInIndexedDb } from './catalogIndexedDb';
 
-
-const PRODUCTS_COLLECTION = 'products';
-const QUOTATIONS_COLLECTION = 'quotations';
 const SHOWROOM_DOC = 'config';
 
-// -------------------------------------------------------------
-// CLOUD QUOTA RESILIENCE & THROTTLING
-// -------------------------------------------------------------
-let firestoreQuotaExceededUntil = 0;
+// Clear any legacy Firestore quota session lockouts automatically
 try {
-  const stored = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('kp_firestore_quota_until') : null;
-  if (stored) {
-    const val = parseInt(stored, 10);
-    if (!isNaN(val) && val > Date.now()) {
-      firestoreQuotaExceededUntil = val;
-    }
+  if (typeof sessionStorage !== 'undefined') {
+    sessionStorage.removeItem('kp_firestore_quota_until');
   }
 } catch (_) {}
 
-/**
- * Returns true if Firestore daily read/write quota was recently reported as exceeded.
- */
+// -------------------------------------------------------------
+// COMPATIBILITY HELPERS (Supabase Free has unlimited row reads)
+// -------------------------------------------------------------
 export function isCloudQuotaExceeded(): boolean {
-  return Date.now() < firestoreQuotaExceededUntil;
+  return false;
 }
 
-/**
- * Marks Firestore daily quota as exceeded to pause intensive cloud requests for 15 minutes.
- */
 export function markCloudQuotaExceeded(): void {
-  firestoreQuotaExceededUntil = Date.now() + 15 * 60 * 1000;
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem('kp_firestore_quota_until', String(firestoreQuotaExceededUntil));
-    }
-  } catch (_) {}
+  // No-op on Supabase Postgres
 }
 
-/**
- * Accurately detects Firebase resource-exhausted or quota exceeded error conditions.
- */
-export function isFirestoreQuotaExceededError(err: any): boolean {
-  if (!err) return false;
-  const msg = (err.message || String(err)).toLowerCase();
-  const code = (err.code || '').toLowerCase();
-  return (
-    code === 'resource-exhausted' ||
-    msg.includes('quota exceeded') ||
-    msg.includes('resource-exhausted') ||
-    msg.includes('exceeded its quota') ||
-    err.name === 'QuotaExceededError'
-  );
+export function isFirestoreQuotaExceededError(_err: any): boolean {
+  return false;
 }
 
 // -------------------------------------------------------------
-// PRODUCT CATALOG FIRESTORE INTEGRATION
+// PRODUCT CATALOG SUPABASE INTEGRATION
 // -------------------------------------------------------------
 
 let cachedFirestoreProducts: GroheProduct[] | null = null;
-const CATALOG_LAST_SYNC_KEY = 'kp_catalog_last_sync_iso_v1';
+const CATALOG_LAST_SYNC_KEY = 'kp_catalog_last_sync_iso_supabase_v1';
 
 export function getCatalogLastSyncIso(): string | null {
   try {
@@ -110,10 +75,85 @@ export function clearCatalogLastSyncIso(): void {
   } catch {}
 }
 
+function mapRowToGroheProduct(row: any): GroheProduct {
+  return {
+    skuCode: row.sku_code || row.doc_id || '',
+    description: row.description || '',
+    designGroup: row.design_group || '',
+    brand: row.brand || undefined,
+    priceSegment: row.price_segment || undefined,
+    mrp: Number(row.mrp) || 0,
+    dp: Number(row.dp) || 0,
+    status: row.status || undefined,
+    countryOfOrigin: row.country_of_origin || undefined,
+    productType: row.product_type || undefined,
+    productTypeGroup: row.product_type_group || undefined,
+    finish: row.finish || undefined,
+    imageUrl: row.image_url || undefined,
+    hasPhoto: Boolean(row.has_photo),
+    features: Array.isArray(row.features) ? row.features : undefined,
+    uploadedBy: row.uploaded_by || undefined,
+    updatedAt: row.updated_at || undefined
+  };
+}
+
+function mapGroheProductToRow(prod: GroheProduct, uploadedBy: string, timestamp: string) {
+  const cleanSku = prod.skuCode.trim();
+  const docId = cleanSku.replace(/[\/\.#$\[\]\s]/g, '_');
+  return {
+    doc_id: docId,
+    sku_code: cleanSku,
+    description: prod.description || '',
+    design_group: prod.designGroup || '',
+    brand: prod.brand || null,
+    price_segment: prod.priceSegment || null,
+    mrp: Number(prod.mrp) || 0,
+    dp: Number(prod.dp) || 0,
+    status: prod.status || 'Active',
+    country_of_origin: prod.countryOfOrigin || null,
+    product_type: prod.productType || null,
+    product_type_group: prod.productTypeGroup || null,
+    finish: prod.finish || null,
+    image_url: prod.imageUrl || null,
+    has_photo: Boolean(prod.hasPhoto),
+    features: Array.isArray(prod.features) ? prod.features : [],
+    uploaded_by: prod.uploadedBy || uploadedBy,
+    updated_at: prod.updatedAt || timestamp
+  };
+}
+
+async function fetchPaginatedProducts(sinceIso?: string | null): Promise<any[]> {
+  const pageSize = 1000;
+  let offset = 0;
+  const allRows: any[] = [];
+
+  while (true) {
+    let q = supabase
+      .from('products')
+      .select('*')
+      .order('doc_id', { ascending: true })
+      .range(offset, offset + pageSize - 1);
+
+    if (sinceIso) {
+      q = q.gt('updated_at', sinceIso);
+    }
+
+    const { data, error } = await q;
+    if (error) throw error;
+
+    const batch = data || [];
+    allRows.push(...batch);
+    if (batch.length < pageSize) break;
+    offset += pageSize;
+  }
+
+  return allRows;
+}
+
 /**
  * Loads the product catalog instantaneously from IndexedDB and performs an incremental
- * Firestore delta sync (`updatedAt > lastSyncIso`) instead of re-reading all 7,000+ SKUs
- * on every session. Falls back to a single full fetch only when local cache is empty.
+ * Supabase delta sync (`updated_at > lastSyncIso`) instead of re-reading all 7,000+ SKUs
+ * on every session. Falls back to paginated full fetch when local cache is empty.
  */
 export async function syncProductsDeltaFromFirestore(
   onCatalogReady: (products: GroheProduct[]) => void,
@@ -125,21 +165,12 @@ export async function syncProductsDeltaFromFirestore(
     onCatalogReady(localCached);
   }
 
-  if (isCloudQuotaExceeded()) {
-    return { syncedCount: localCached.length, mode: localCached.length > 0 ? 'cache' : 'quota' };
-  }
-
   const lastSyncIso = forceFull ? null : getCatalogLastSyncIso();
 
   try {
     if (localCached.length > 0 && lastSyncIso && !forceFull) {
-      // Incremental delta query: only documents updated after lastSyncIso
-      const deltaQuery = query(
-        collection(db, PRODUCTS_COLLECTION),
-        where('updatedAt', '>', lastSyncIso)
-      );
-      const snap = await getDocs(deltaQuery);
-      if (snap.empty) {
+      const deltaRows = await fetchPaginatedProducts(lastSyncIso);
+      if (deltaRows.length === 0) {
         setCatalogLastSyncIso(new Date().toISOString());
         return { syncedCount: 0, mode: 'delta' };
       }
@@ -153,8 +184,8 @@ export async function syncProductsDeltaFromFirestore(
       const changedClean: GroheProduct[] = [];
       let maxUpdatedAt = lastSyncIso;
 
-      snap.forEach((docSnap) => {
-        const { clean } = sanitizeProductRecord(docSnap.data() as GroheProduct);
+      for (const row of deltaRows) {
+        const { clean } = sanitizeProductRecord(mapRowToGroheProduct(row));
         if (clean) {
           const key = clean.skuCode.trim().toUpperCase();
           mergedMap.set(key, clean);
@@ -163,7 +194,7 @@ export async function syncProductsDeltaFromFirestore(
             maxUpdatedAt = clean.updatedAt;
           }
         }
-      });
+      }
 
       const mergedList = Array.from(mergedMap.values());
       cachedFirestoreProducts = mergedList;
@@ -175,20 +206,20 @@ export async function syncProductsDeltaFromFirestore(
       return { syncedCount: changedClean.length, mode: 'delta' };
     }
 
-    // First-time full hydration when IndexedDB is empty or full resync requested
-    const fullSnap = await getDocs(collection(db, PRODUCTS_COLLECTION));
-    if (!fullSnap.empty) {
+    // Full paginated hydration when IndexedDB is empty or full resync requested
+    const fullRows = await fetchPaginatedProducts(null);
+    if (fullRows.length > 0) {
       const fullList: GroheProduct[] = [];
       let maxUpdatedAt = '';
-      fullSnap.forEach((docSnap) => {
-        const { clean } = sanitizeProductRecord(docSnap.data() as GroheProduct);
+      for (const row of fullRows) {
+        const { clean } = sanitizeProductRecord(mapRowToGroheProduct(row));
         if (clean) {
           fullList.push(clean);
           if (clean.updatedAt && clean.updatedAt > maxUpdatedAt) {
             maxUpdatedAt = clean.updatedAt;
           }
         }
-      });
+      }
       cachedFirestoreProducts = fullList;
       await saveCatalogToIndexedDb(fullList);
       setCatalogLastSyncIso(maxUpdatedAt || new Date().toISOString());
@@ -196,163 +227,78 @@ export async function syncProductsDeltaFromFirestore(
       return { syncedCount: fullList.length, mode: 'full' };
     }
   } catch (err: any) {
-    if (isFirestoreQuotaExceededError(err)) {
-      markCloudQuotaExceeded();
-      console.warn('[Cloud Quota Notice] Catalog delta sync deferred: Firestore daily quota reached.');
-      return { syncedCount: localCached.length, mode: localCached.length > 0 ? 'cache' : 'quota' };
-    } else {
-      console.warn('Catalog delta sync warning:', err);
-    }
+    console.warn('Catalog delta sync warning:', err);
   }
 
   return { syncedCount: localCached.length, mode: 'cache' };
 }
 
 /**
- * Subscribes to updates for products collection in Firestore with incremental delta processing.
- * Avoids rebuilding/re-allocating the entire catalog on single document updates.
+ * Subscribes to product catalog updates via initial delta sync + Realtime changes.
  */
 export function subscribeToProducts(callback: (products: GroheProduct[]) => void): () => void {
-  // If we already have cached products in memory, deliver them immediately
-  if (cachedFirestoreProducts && cachedFirestoreProducts.length > 0) {
-    callback(cachedFirestoreProducts);
-  } else {
-    // Attempt fast delivery from local IndexedDB cache
-    loadCatalogFromIndexedDb().then(dbProds => {
-      if (dbProds && dbProds.length > 0 && (!cachedFirestoreProducts || cachedFirestoreProducts.length === 0)) {
-        cachedFirestoreProducts = dbProds;
-        callback(dbProds);
-      }
-    }).catch(() => {});
-  }
+  syncProductsDeltaFromFirestore(callback).catch(() => {});
 
-  // If cloud quota was already exceeded, operate strictly with local persistent catalog
-  if (isCloudQuotaExceeded()) {
-    return () => {};
-  }
+  const channel = supabase
+    .channel('products_catalog_sync')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'products' },
+      async (payload) => {
+        if (!cachedFirestoreProducts) {
+          cachedFirestoreProducts = await loadCatalogFromIndexedDb();
+        }
+        const currentMap = new Map<string, GroheProduct>();
+        (cachedFirestoreProducts || []).forEach((p) => {
+          const key = (p.skuCode || '').trim().toUpperCase();
+          if (key) currentMap.set(key, p);
+        });
 
-  const q = collection(db, PRODUCTS_COLLECTION);
-  let isFirstLoad = true;
-
-  return onSnapshot(q, (snapshot) => {
-    if (snapshot.empty) {
-      // Do not wipe out local cache if snapshot is unexpectedly empty while cloud is glitching
-      if (!cachedFirestoreProducts || cachedFirestoreProducts.length === 0) {
-        cachedFirestoreProducts = [];
-        callback([]);
-      }
-      return;
-    }
-
-    if (isFirstLoad || !cachedFirestoreProducts) {
-      isFirstLoad = false;
-      const prods: GroheProduct[] = [];
-      snapshot.forEach(docSnap => {
-        const { clean } = sanitizeProductRecord(docSnap.data() as GroheProduct);
-        if (clean) prods.push(clean);
-      });
-      cachedFirestoreProducts = prods;
-      saveCatalogToIndexedDb(prods).catch(() => {});
-      callback(prods);
-    } else {
-      // Incremental delta update: only update modified/added items
-      const currentMap = new Map<string, GroheProduct>();
-      cachedFirestoreProducts.forEach(p => {
-        const key = (p.skuCode || '').trim().toUpperCase();
-        if (key) currentMap.set(key, p);
-      });
-
-      let hasChanges = false;
-      snapshot.docChanges().forEach((change) => {
-        const rawData = change.doc.data() as GroheProduct;
-        const { clean } = sanitizeProductRecord(rawData);
-
-        const key = (clean?.skuCode || rawData.skuCode || change.doc.id).trim().toUpperCase();
-        if (!key) return;
-
-        if (change.type === 'added' || change.type === 'modified') {
-          if (clean) {
-            currentMap.set(key, clean);
-            hasChanges = true;
-          } else {
-            currentMap.delete(key);
-            hasChanges = true;
+        if (payload.eventType === 'DELETE') {
+          const oldRow: any = payload.old || {};
+          const key = (oldRow.sku_code || oldRow.doc_id || '').trim().toUpperCase();
+          if (key) currentMap.delete(key);
+        } else {
+          const newRow: any = payload.new;
+          if (newRow) {
+            const { clean } = sanitizeProductRecord(mapRowToGroheProduct(newRow));
+            if (clean) {
+              const key = clean.skuCode.trim().toUpperCase();
+              currentMap.set(key, clean);
+              await saveCatalogToIndexedDb([clean]).catch(() => {});
+            }
           }
-        } else if (change.type === 'removed') {
-          currentMap.delete(key);
-          hasChanges = true;
         }
-      });
 
-      if (hasChanges) {
         cachedFirestoreProducts = Array.from(currentMap.values());
-        saveCatalogToIndexedDb(cachedFirestoreProducts).catch(() => {});
         callback(cachedFirestoreProducts);
       }
-    }
-  }, async (err) => {
-    if (isFirestoreQuotaExceededError(err)) {
-      markCloudQuotaExceeded();
-      console.warn("[Cloud Quota Notice] Product catalog listener: Firestore daily quota reached. Operating with cached catalog.");
-      if (cachedFirestoreProducts && cachedFirestoreProducts.length > 0) {
-        callback(cachedFirestoreProducts);
-      } else {
-        const dbProds = await loadCatalogFromIndexedDb();
-        if (dbProds.length > 0) {
-          cachedFirestoreProducts = dbProds;
-          callback(dbProds);
-        }
-      }
-    } else {
-      console.warn("Firestore product snapshot warning:", err);
-    }
-  });
+    )
+    .subscribe();
+
+  return () => {
+    supabase.removeChannel(channel).catch(() => {});
+  };
 }
 
 /**
- * Fetches all products from Firestore with automatic IndexedDB local fallback.
+ * Fetches all products from Supabase with automatic IndexedDB local fallback.
  */
 export async function getFirestoreProducts(): Promise<GroheProduct[]> {
-  if (cachedFirestoreProducts && cachedFirestoreProducts.length > 0) {
-    if (isCloudQuotaExceeded()) {
-      return cachedFirestoreProducts;
-    }
-  }
-
-  if (isCloudQuotaExceeded()) {
-    const localDb = await loadCatalogFromIndexedDb();
-    if (localDb.length > 0) {
-      cachedFirestoreProducts = localDb;
-      return localDb;
-    }
-    return cachedFirestoreProducts || [];
-  }
-
   try {
-    const colRef = collection(db, PRODUCTS_COLLECTION);
-    const snap = await getDocs(colRef);
-    if (!snap.empty) {
+    const rows = await fetchPaginatedProducts(null);
+    if (rows.length > 0) {
       const list: GroheProduct[] = [];
-      snap.forEach(docSnap => {
-        const { clean } = sanitizeProductRecord(docSnap.data() as GroheProduct);
+      for (const row of rows) {
+        const { clean } = sanitizeProductRecord(mapRowToGroheProduct(row));
         if (clean) list.push(clean);
-      });
+      }
       cachedFirestoreProducts = list;
       saveCatalogToIndexedDb(list).catch(() => {});
       return list;
     }
   } catch (e: any) {
-    if (isFirestoreQuotaExceededError(e)) {
-      markCloudQuotaExceeded();
-      console.warn("[Cloud Quota Notice] Products fetch: Firestore daily quota reached. Using local cache.");
-      const localDb = await loadCatalogFromIndexedDb();
-      if (localDb.length > 0) {
-        cachedFirestoreProducts = localDb;
-        return localDb;
-      }
-      return cachedFirestoreProducts || [];
-    }
-    console.warn("Could not fetch products from Firestore", e);
+    console.warn('Could not fetch products from Supabase:', e);
   }
 
   const localDb = await loadCatalogFromIndexedDb();
@@ -365,23 +311,17 @@ export async function getFirestoreProducts(): Promise<GroheProduct[]> {
 }
 
 /**
- * Saves a list of imported Grohe products into Firestore in chunks.
- * Uses batch write with progress reporting.
+ * Saves a list of imported products into Supabase in chunks.
  */
 export async function saveProductsToFirestore(
   products: GroheProduct[],
   onProgress?: (saved: number, total: number) => void
 ): Promise<{ count: number; error?: string }> {
-  if (isCloudQuotaExceeded()) {
-    return { count: 0, error: 'Cloud daily quota reached (resets daily). Products remain available in your browser session.' };
-  }
-
   try {
-    const user = auth.currentUser;
-    const uploadedBy = user?.email || 'sales_executive';
+    const { data: userData } = await supabase.auth.getUser();
+    const uploadedBy = userData?.user?.email || 'sales_executive';
     const timestamp = new Date().toISOString();
 
-    // Sanitize products first (guaranteeing zero corrupted CSV blobs or missing SKUs)
     const cleanList: GroheProduct[] = [];
     for (const p of products) {
       const { clean } = sanitizeProductRecord(p);
@@ -392,28 +332,19 @@ export async function saveProductsToFirestore(
       return { count: 0, error: 'No valid products to save after sanitization.' };
     }
 
-    // Firestore batch limit is 500 operations per batch; using 400 for safety margin
     const batchSize = 400;
     let totalCommitted = 0;
 
     for (let i = 0; i < cleanList.length; i += batchSize) {
       const chunk = cleanList.slice(i, i + batchSize);
-      const batch = writeBatch(db);
+      const rows = chunk.map((prod) => mapGroheProductToRow(prod, uploadedBy, timestamp));
 
-      for (const prod of chunk) {
-        const cleanSku = prod.skuCode.trim();
-        // Safe doc id (replace slashes or forbidden characters)
-        const docId = cleanSku.replace(/[\/\.#$\[\]\s]/g, '_');
-        const docRef = doc(db, PRODUCTS_COLLECTION, docId);
+      const { error } = await supabase
+        .from('products')
+        .upsert(rows, { onConflict: 'doc_id' });
 
-        batch.set(docRef, sanitizeForFirestore({
-          ...prod,
-          uploadedBy,
-          updatedAt: timestamp
-        }), { merge: true });
-      }
+      if (error) throw error;
 
-      await batch.commit();
       totalCommitted += chunk.length;
       if (onProgress) {
         onProgress(totalCommitted, cleanList.length);
@@ -422,13 +353,8 @@ export async function saveProductsToFirestore(
 
     return { count: cleanList.length };
   } catch (error: any) {
-    if (isFirestoreQuotaExceededError(error)) {
-      markCloudQuotaExceeded();
-      console.warn("[Cloud Quota Notice] Products save: Firestore daily quota reached. Products remain in browser session.");
-      return { count: 0, error: 'Cloud database daily quota reached. Products remain saved in this browser session.' };
-    }
-    console.warn("Notice writing products to Firestore:", error);
-    return { count: 0, error: error.message || 'Failed to sync products to Firestore' };
+    console.warn('Notice writing products to Supabase:', error);
+    return { count: 0, error: error.message || 'Failed to sync products to Supabase' };
   }
 }
 
@@ -441,9 +367,7 @@ export interface CatalogAuditResult {
 }
 
 /**
- * Deep audits and cleans the Firestore products catalog.
- * Detects unparsed CSV text blobs, stub placeholder items (e.g. ITEM-1), and malformed doc IDs.
- * Repaired products are saved under clean IDs, while corrupted/junk document IDs are deleted.
+ * Deep audits and cleans the Supabase products catalog.
  */
 export async function auditAndCleanFirestoreProducts(): Promise<CatalogAuditResult> {
   const result: CatalogAuditResult = {
@@ -454,158 +378,128 @@ export async function auditAndCleanFirestoreProducts(): Promise<CatalogAuditResu
     details: []
   };
 
-  if (isCloudQuotaExceeded()) {
-    result.details.push("Cloud database daily free quota reached. Operating safely with verified local catalog.");
-    return result;
-  }
-
   try {
-    const colRef = collection(db, PRODUCTS_COLLECTION);
-    const snap = await getDocs(colRef);
-    result.totalAudited = snap.size;
+    const rows = await fetchPaginatedProducts(null);
+    result.totalAudited = rows.length;
 
-    const toDeleteRefs: any[] = [];
+    const toDeleteIds: string[] = [];
     const toUpdateProducts: GroheProduct[] = [];
 
-    snap.forEach(docSnap => {
-      const data = docSnap.data() as GroheProduct;
-      const docId = docSnap.id;
-      
+    for (const row of rows) {
+      const data = mapRowToGroheProduct(row);
+      const docId: string = row.doc_id || '';
+
       const { clean, wasCorrupted, reason } = sanitizeProductRecord(data);
 
-      const docIdIsCorrupted = 
-        docId.startsWith('_') || 
-        docId.includes(',') || 
-        docId.startsWith('ITEM-') || 
+      const docIdIsCorrupted =
+        docId.startsWith('_') ||
+        docId.includes(',') ||
+        docId.startsWith('ITEM-') ||
         docId.includes('Selection') ||
         docId.length > 30;
 
       if (wasCorrupted || docIdIsCorrupted) {
         result.corruptedFound++;
-        
+
         if (clean) {
           result.repairedCount++;
-          result.details.push(`Repaired product "${data.skuCode || docId}" -> clean SKU "${clean.skuCode}" (${clean.description})`);
-          
+          result.details.push(
+            `Repaired product "${data.skuCode || docId}" -> clean SKU "${clean.skuCode}" (${clean.description})`
+          );
+
           if (docIdIsCorrupted) {
-            toDeleteRefs.push(docSnap.ref);
+            toDeleteIds.push(docId);
           }
           toUpdateProducts.push(clean);
         } else {
           result.deletedCount++;
-          result.details.push(`Removed junk/placeholder record "${data.skuCode || docId}" (${reason || 'unrecoverable'})`);
-          toDeleteRefs.push(docSnap.ref);
+          result.details.push(
+            `Removed junk/placeholder record "${data.skuCode || docId}" (${reason || 'unrecoverable'})`
+          );
+          toDeleteIds.push(docId);
         }
       }
-    });
-
-    // Execute deletions in batches
-    for (let i = 0; i < toDeleteRefs.length; i += 400) {
-      const chunk = toDeleteRefs.slice(i, i + 400);
-      const batch = writeBatch(db);
-      chunk.forEach(ref => batch.delete(ref));
-      await batch.commit();
     }
 
-    // Save repaired products with clean IDs
+    for (let i = 0; i < toDeleteIds.length; i += 200) {
+      const chunk = toDeleteIds.slice(i, i + 200);
+      await supabase.from('products').delete().in('doc_id', chunk);
+    }
+
     if (toUpdateProducts.length > 0) {
       await saveProductsToFirestore(toUpdateProducts);
     }
 
-    // Refresh memory cache
     const freshDocs = await getFirestoreProducts();
     cachedFirestoreProducts = freshDocs;
-
   } catch (err: any) {
-    if (isFirestoreQuotaExceededError(err)) {
-      markCloudQuotaExceeded();
-      console.warn("[Cloud Quota Notice] Catalog audit & cleanup: Firestore daily quota reached.");
-      result.details.push("Cloud database daily quota reached. Operating safely with verified local catalog.");
-    } else {
-      console.warn("Catalog audit & cleanup notice:", err);
-      result.details.push(`Audit note: ${err.message || 'Completed with local catalog'}`);
-    }
+    console.warn('Catalog audit & cleanup notice:', err);
+    result.details.push(`Audit note: ${err.message || 'Completed with local catalog'}`);
   }
 
   return result;
 }
 
 /**
- * Completely purges all product documents from Cloud Firestore products collection.
- * Uses 400-doc write batches for high performance and reliability.
+ * Completely purges all product rows from Supabase products table.
  */
 export async function clearAllFirestoreProducts(): Promise<{ deletedCount: number; error?: string }> {
-  if (isCloudQuotaExceeded()) {
-    return { deletedCount: 0, error: 'Cloud database daily quota reached. Please try again after quota resets.' };
-  }
-
   try {
-    const colRef = collection(db, PRODUCTS_COLLECTION);
-    const snap = await getDocs(colRef);
-    const total = snap.size;
+    const rows = await fetchPaginatedProducts(null);
+    const total = rows.length;
     if (total === 0) {
       cachedFirestoreProducts = [];
+      await clearCatalogInIndexedDb().catch(() => {});
+      clearCatalogLastSyncIso();
       return { deletedCount: 0 };
     }
 
-    const docs = snap.docs;
-    for (let i = 0; i < docs.length; i += 400) {
-      const chunk = docs.slice(i, i + 400);
-      const batch = writeBatch(db);
-      chunk.forEach(d => batch.delete(d.ref));
-      await batch.commit();
+    const ids = rows.map((r) => r.doc_id);
+    for (let i = 0; i < ids.length; i += 200) {
+      const chunk = ids.slice(i, i + 200);
+      const { error } = await supabase.from('products').delete().in('doc_id', chunk);
+      if (error) throw error;
     }
 
     cachedFirestoreProducts = [];
+    await clearCatalogInIndexedDb().catch(() => {});
+    clearCatalogLastSyncIso();
     return { deletedCount: total };
   } catch (err: any) {
-    if (isFirestoreQuotaExceededError(err)) {
-      markCloudQuotaExceeded();
-      console.warn("[Cloud Quota Notice] Clear Firestore products: Firestore daily quota reached.");
-      return { deletedCount: 0, error: 'Cloud daily quota reached. Please try again after quota resets.' };
-    }
-    console.warn("Notice clearing Firestore products collection:", err);
+    console.warn('Notice clearing Supabase products table:', err);
     return { deletedCount: 0, error: err.message };
   }
 }
 
 // -------------------------------------------------------------
-// QUOTATIONS FIRESTORE INTEGRATION
+// QUOTATIONS SUPABASE INTEGRATION
 // -------------------------------------------------------------
 
-/**
- * Cache of known team member names by UID and Email to accurately resolve attribution
- */
 let userNamesByUidCache = new Map<string, string>();
 let userNamesByEmailCache = new Map<string, string>();
 
 export async function fetchTeamUsersMap(): Promise<{ byUid: Map<string, string>; byEmail: Map<string, string> }> {
-  if (isCloudQuotaExceeded()) {
-    return { byUid: userNamesByUidCache, byEmail: userNamesByEmailCache };
-  }
-
   try {
-    const snap = await getDocs(collection(db, 'users'));
+    const { data, error } = await supabase
+      .from('team_users')
+      .select('uid, email, display_name');
+
+    if (error) throw error;
+
     const byUid = new Map<string, string>();
     const byEmail = new Map<string, string>();
-    snap.forEach((d) => {
-      const u = d.data() as TeamUserProfile;
-      if (u.displayName && u.displayName.trim()) {
-        const cleanName = u.displayName.trim();
+    (data || []).forEach((u: any) => {
+      const cleanName = (u.display_name || '').trim();
+      if (cleanName) {
         if (u.uid) byUid.set(u.uid, cleanName);
-        if (u.email) byEmail.set(u.email.toLowerCase().trim(), cleanName);
+        if (u.email) byEmail.set(String(u.email).toLowerCase().trim(), cleanName);
       }
     });
     userNamesByUidCache = byUid;
     userNamesByEmailCache = byEmail;
     return { byUid, byEmail };
   } catch (err: any) {
-    if (isFirestoreQuotaExceededError(err)) {
-      markCloudQuotaExceeded();
-      console.warn("[Cloud Quota Notice] Team users fetch: Firestore daily quota reached.");
-    } else {
-      console.warn("Could not fetch team users map:", err);
-    }
+    console.warn('Could not fetch team users map:', err);
     return { byUid: userNamesByUidCache, byEmail: userNamesByEmailCache };
   }
 }
@@ -613,18 +507,13 @@ export async function fetchTeamUsersMap(): Promise<{ byUid: Map<string, string>;
 const ATTRIBUTION_REPAIR_THROTTLE_KEY = 'kp_last_quote_attribution_repair_time_v1';
 
 /**
- * Retroactively audits and fixes any quotation documents where salesExecutive or version history
- * savedBy was saved as 'Showroom Manager' or generic placeholder instead of the real author name.
+ * Retroactively audits and fixes quotation records where salesExecutive or version history
+ * savedBy was stored as a generic placeholder instead of the real author name.
  */
 export async function repairAndSyncQuoteAttributions(): Promise<{ repairedCount: number; repairedQuotes: string[] }> {
-  // If cloud quota was exceeded, skip immediately to prevent failing queries
-  if (isCloudQuotaExceeded()) {
-    return { repairedCount: 0, repairedQuotes: [] };
-  }
-
-  // Throttle: avoid running on every login or re-render; run at most once every 12 hours
   try {
-    const lastRun = typeof localStorage !== 'undefined' ? localStorage.getItem(ATTRIBUTION_REPAIR_THROTTLE_KEY) : null;
+    const lastRun =
+      typeof localStorage !== 'undefined' ? localStorage.getItem(ATTRIBUTION_REPAIR_THROTTLE_KEY) : null;
     if (lastRun) {
       const lastTime = parseInt(lastRun, 10);
       if (!isNaN(lastTime) && Date.now() - lastTime < 12 * 60 * 60 * 1000) {
@@ -635,28 +524,32 @@ export async function repairAndSyncQuoteAttributions(): Promise<{ repairedCount:
 
   try {
     const { byUid, byEmail } = await fetchTeamUsersMap();
-    const snap = await getDocs(collection(db, QUOTATIONS_COLLECTION));
+    const { data, error } = await supabase.from('quotations').select('id, quote_number, sales_executive, user_id, user_email, payload');
+    if (error) throw error;
+
     let repairedCount = 0;
     const repairedQuotes: string[] = [];
 
-    for (const docSnap of snap.docs) {
-      const q = docSnap.data() as Quotation;
+    for (const row of data || []) {
+      const q = (row.payload || {}) as Quotation;
       let needsUpdate = false;
       let targetName = '';
 
-      // Find target name from UID or Email
-      if (q.userId && byUid.has(q.userId)) {
-        targetName = byUid.get(q.userId)!;
-      } else if (q.userEmail && byEmail.has(q.userEmail.toLowerCase().trim())) {
-        targetName = byEmail.get(q.userEmail.toLowerCase().trim())!;
+      const uid = row.user_id || q.userId;
+      const email = (row.user_email || q.userEmail || '').toLowerCase().trim();
+
+      if (uid && byUid.has(uid)) {
+        targetName = byUid.get(uid)!;
+      } else if (email && byEmail.has(email)) {
+        targetName = byEmail.get(email)!;
       }
 
-      // Check for generic/corrupted creator labels
-      const currentExec = (q.salesExecutive || '').trim();
-      const isGeneric = !currentExec || 
-        currentExec === 'Showroom Manager' || 
-        currentExec === 'Showroom Executive' || 
-        currentExec === 'Sales Executive' || 
+      const currentExec = (row.sales_executive || q.salesExecutive || '').trim();
+      const isGeneric =
+        !currentExec ||
+        currentExec === 'Showroom Manager' ||
+        currentExec === 'Showroom Executive' ||
+        currentExec === 'Sales Executive' ||
         currentExec === 'Team Member';
 
       let newExec = currentExec;
@@ -665,13 +558,17 @@ export async function repairAndSyncQuoteAttributions(): Promise<{ repairedCount:
         needsUpdate = true;
       }
 
-      // Check version history for Showroom Manager / generic tags
       let updatedHistory = q.versionHistory;
       if (Array.isArray(q.versionHistory) && targetName) {
         let historyChanged = false;
-        const newHist = q.versionHistory.map(vh => {
+        const newHist = q.versionHistory.map((vh) => {
           const vhSavedBy = (vh.savedBy || '').trim();
-          if (!vhSavedBy || vhSavedBy === 'Showroom Manager' || vhSavedBy === 'Showroom Executive' || vhSavedBy === 'Sales Executive') {
+          if (
+            !vhSavedBy ||
+            vhSavedBy === 'Showroom Manager' ||
+            vhSavedBy === 'Showroom Executive' ||
+            vhSavedBy === 'Sales Executive'
+          ) {
             historyChanged = true;
             return { ...vh, savedBy: targetName };
           }
@@ -684,139 +581,172 @@ export async function repairAndSyncQuoteAttributions(): Promise<{ repairedCount:
       }
 
       if (needsUpdate) {
-        const updatePayload: Record<string, any> = {
-          salesExecutive: newExec
+        const nextPayload = {
+          ...q,
+          salesExecutive: newExec,
+          ...(updatedHistory ? { versionHistory: updatedHistory } : {})
         };
-        if (updatedHistory) {
-          updatePayload.versionHistory = updatedHistory;
-        }
-        await updateDoc(doc(db, QUOTATIONS_COLLECTION, docSnap.id), updatePayload);
+        await supabase
+          .from('quotations')
+          .update({
+            sales_executive: newExec,
+            payload: nextPayload
+          })
+          .eq('id', row.id);
         repairedCount++;
-        repairedQuotes.push(`${q.quoteNumber || docSnap.id} -> ${newExec}`);
+        repairedQuotes.push(`${row.quote_number || row.id} -> ${newExec}`);
       }
     }
 
     if (typeof localStorage !== 'undefined') {
-      try { localStorage.setItem(ATTRIBUTION_REPAIR_THROTTLE_KEY, String(Date.now())); } catch (_) {}
+      try {
+        localStorage.setItem(ATTRIBUTION_REPAIR_THROTTLE_KEY, String(Date.now()));
+      } catch (_) {}
     }
 
-    if (repairedCount > 0) {
-      console.log(`[Quote Attribution Audit] Successfully retroactively corrected ${repairedCount} quotes:`, repairedQuotes);
-    }
     return { repairedCount, repairedQuotes };
   } catch (err: any) {
-    if (isFirestoreQuotaExceededError(err)) {
-      markCloudQuotaExceeded();
-      console.warn("[Cloud Quota Notice] Quote attribution audit deferred: Firestore daily quota reached.");
-    } else {
-      console.warn("Notice checking quote attributions:", err);
-    }
+    console.warn('Notice checking quote attributions:', err);
     return { repairedCount: 0, repairedQuotes: [] };
   }
 }
 
-const CLOUD_QUOTES_CACHE_KEY = 'kp_studio_cached_cloud_quotes_v1';
+const CLOUD_QUOTES_CACHE_KEY = 'kp_studio_cached_cloud_quotes_supabase_v1';
 
-/**
- * Gets instantly cached cloud quotations from local storage for zero-delay initial rendering.
- */
 export function getCachedCloudQuotes(): SavedQuoteSummary[] {
   try {
     const raw = localStorage.getItem(CLOUD_QUOTES_CACHE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
-  } catch (err) {
+  } catch {
     return [];
   }
 }
 
-/**
- * Real-time listener for team quotes from Firestore.
- */
-export function subscribeToQuotations(callback: (quotes: SavedQuoteSummary[]) => void): () => void {
-  // Prime users map in background
-  fetchTeamUsersMap().catch(() => {});
+function mapQuotationRowToSummary(row: any): SavedQuoteSummary {
+  const payload = row.payload || {};
+  const q = normalizeQuote({ ...payload, id: row.id });
+  const versionHistory = Array.isArray(row.versionHistory)
+    ? row.versionHistory
+    : Array.isArray(q.versionHistory)
+    ? q.versionHistory
+    : [];
+  const followUps = Array.isArray(row.followUps)
+    ? row.followUps
+    : Array.isArray(q.followUps)
+    ? q.followUps
+    : [];
 
-  if (isCloudQuotaExceeded()) {
-    const cached = getCachedCloudQuotes();
-    if (cached.length > 0) callback(cached);
-    return () => {};
+  let resolvedSalesExec = (row.sales_executive || q.salesExecutive || '').trim();
+  const uid = row.user_id || q.userId || '';
+  const email = (row.user_email || q.userEmail || '').toLowerCase().trim();
+  if (
+    !resolvedSalesExec ||
+    resolvedSalesExec === 'Showroom Manager' ||
+    resolvedSalesExec === 'Showroom Executive' ||
+    resolvedSalesExec === 'Team Member' ||
+    resolvedSalesExec === 'Sales Executive'
+  ) {
+    if (uid && userNamesByUidCache.has(uid)) {
+      resolvedSalesExec = userNamesByUidCache.get(uid)!;
+    } else if (email && userNamesByEmailCache.has(email)) {
+      resolvedSalesExec = userNamesByEmailCache.get(email)!;
+    }
   }
 
-  const colRef = collection(db, QUOTATIONS_COLLECTION);
-  return onSnapshot(colRef, (snapshot) => {
-    const quoteList: SavedQuoteSummary[] = [];
-    snapshot.forEach(docSnap => {
-      const rawData = docSnap.data();
-      const q = normalizeQuote({ ...rawData, id: docSnap.id });
-      const totals = calculateQuoteTotals(q);
-      const historyCount = (q.versionHistory?.length || 0) + 1;
-
-      // Resolve author name accurately
-      let resolvedSalesExec = (q.salesExecutive || '').trim();
-      if (!resolvedSalesExec || resolvedSalesExec === 'Showroom Manager' || resolvedSalesExec === 'Showroom Executive' || resolvedSalesExec === 'Team Member' || resolvedSalesExec === 'Sales Executive') {
-        if (q.userId && userNamesByUidCache.has(q.userId)) {
-          resolvedSalesExec = userNamesByUidCache.get(q.userId)!;
-        } else if (q.userEmail && userNamesByEmailCache.has(q.userEmail.toLowerCase().trim())) {
-          resolvedSalesExec = userNamesByEmailCache.get(q.userEmail.toLowerCase().trim())!;
-        }
-      }
-
-      quoteList.push({
-        id: q.id,
-        quoteNumber: q.quoteNumber || 'KPS/DRAFT',
-        version: q.version || 1,
-        revisionNote: q.revisionNote || '',
-        totalVersions: historyCount,
-        customerName: q.customer?.name || 'Unnamed Customer',
-        customerPhone: q.customer?.phone || '-',
-        architectName: q.customer?.architectName || '',
-        projectAddress: q.customer?.projectAddress || '',
-        totalAmount: Math.round(totals.finalNetPayable),
-        totalMrp: Math.round(totals.totalMrp),
-        itemCount: totals.totalItemsCount,
-        createdAt: q.createdAt || new Date().toISOString(),
-        updatedAt: q.updatedAt || q.createdAt || new Date().toISOString(),
-        salesExecutive: resolvedSalesExec || q.salesExecutive || q.userEmail || 'Team Member',
-        userId: q.userId || '',
-        userEmail: q.userEmail || '',
-        status: q.status || 'draft',
-        pipelineStatus: q.pipelineStatus || 'Draft',
-        archived: q.archived === true || q.status === 'archived',
-        versionHistory: q.versionHistory || [],
-        followUps: q.followUps || [],
-        nextFollowUpDate: q.nextFollowUpDate || '',
-        lastFollowUpAt: q.lastFollowUpAt || '',
-        lastFollowUpNote: q.lastFollowUpNote || '',
-        lastFollowUpBy: q.lastFollowUpBy || ''
-      });
-    });
-
-    quoteList.sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime());
-    
-    // Save to local cache mirror for instant startup rendering
-    try {
-      localStorage.setItem(CLOUD_QUOTES_CACHE_KEY, JSON.stringify(quoteList));
-    } catch (e) {}
-
-    callback(quoteList);
-  }, (err) => {
-    if (isFirestoreQuotaExceededError(err)) {
-      markCloudQuotaExceeded();
-      console.warn("[Cloud Quota Notice] Quotations listener: Firestore daily quota reached. Using cached quotes.");
-      const localQuotes = getCachedCloudQuotes();
-      if (localQuotes.length > 0) {
-        callback(localQuotes);
-      }
-    } else {
-      console.warn("Firestore quotations listener warning:", err);
-    }
-  });
+  return {
+    id: row.id,
+    quoteNumber: row.quote_number || q.quoteNumber || 'KPS/DRAFT',
+    version: row.version || q.version || 1,
+    revisionNote: row.revision_note ?? q.revisionNote ?? '',
+    totalVersions: versionHistory.length + 1,
+    customerName: row.customer_name || q.customer?.name || 'Unnamed Customer',
+    customerPhone: row.customer_phone || q.customer?.phone || '-',
+    architectName: row.architect_name ?? q.customer?.architectName ?? '',
+    projectAddress: row.project_address ?? q.customer?.projectAddress ?? '',
+    totalAmount: Number(row.total_amount ?? Math.round(calculateQuoteTotals(q).finalNetPayable)),
+    totalMrp: Number(row.total_mrp ?? Math.round(calculateQuoteTotals(q).totalMrp)),
+    itemCount: Number(row.item_count ?? calculateQuoteTotals(q).totalItemsCount),
+    createdAt: row.created_at || q.createdAt || new Date().toISOString(),
+    updatedAt: row.updated_at || q.updatedAt || row.created_at || new Date().toISOString(),
+    salesExecutive: resolvedSalesExec || row.user_email || 'Team Member',
+    userId: uid,
+    userEmail: row.user_email || q.userEmail || '',
+    status: (row.status || q.status || 'draft') as SavedQuoteSummary['status'],
+    pipelineStatus: normalizePipelineStatus(row.pipeline_status || q.pipelineStatus || 'Draft'),
+    archived: Boolean(row.archived ?? q.archived ?? row.status === 'archived'),
+    versionHistory,
+    followUps,
+    nextFollowUpDate: row.next_follow_up_date ?? q.nextFollowUpDate ?? '',
+    lastFollowUpAt: row.last_follow_up_at ?? q.lastFollowUpAt ?? '',
+    lastFollowUpNote: row.last_follow_up_note ?? q.lastFollowUpNote ?? '',
+    lastFollowUpBy: row.last_follow_up_by ?? q.lastFollowUpBy ?? ''
+  };
 }
 
 /**
- * Logs a team follow-up entry on a quotation in Firestore and updates local caches optimistically.
+ * Real-time listener for team quotes from Supabase.
+ */
+export function subscribeToQuotations(callback: (quotes: SavedQuoteSummary[]) => void): () => void {
+  let active = true;
+
+  const fetchQuotes = async () => {
+    try {
+      await fetchTeamUsersMap().catch(() => {});
+      const { data, error } = await supabase
+        .from('quotations')
+        .select(
+          'id, quote_number, version, revision_note, customer_name, customer_phone, architect_name, project_address, total_amount, total_mrp, item_count, sales_executive, user_id, user_email, status, pipeline_status, archived, next_follow_up_date, last_follow_up_at, last_follow_up_note, last_follow_up_by, created_at, updated_at, versionHistory:payload->versionHistory, followUps:payload->followUps'
+        )
+        .order('updated_at', { ascending: false });
+
+      if (error) throw error;
+
+      const quoteList = (data || []).map(mapQuotationRowToSummary);
+      quoteList.sort(
+        (a, b) =>
+          new Date(b.updatedAt || b.createdAt).getTime() -
+          new Date(a.updatedAt || a.createdAt).getTime()
+      );
+
+      try {
+        localStorage.setItem(CLOUD_QUOTES_CACHE_KEY, JSON.stringify(quoteList));
+      } catch {}
+
+      if (active) callback(quoteList);
+    } catch (err) {
+      console.warn('Supabase quotations fetch warning:', err);
+      const localQuotes = getCachedCloudQuotes();
+      if (active && localQuotes.length > 0) {
+        callback(localQuotes);
+      } else if (active) {
+        callback([]);
+      }
+    }
+  };
+
+  fetchQuotes();
+
+  const channel = supabase
+    .channel('quotations_live_feed')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'quotations' },
+      () => {
+        fetchQuotes();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    supabase.removeChannel(channel).catch(() => {});
+  };
+}
+
+/**
+ * Logs a team follow-up entry on a quotation in Supabase and updates local caches optimistically.
  */
 export async function addFollowUpToQuotationInFirestore(
   id: string,
@@ -827,12 +757,11 @@ export async function addFollowUpToQuotationInFirestore(
   const normStatus = pipelineStatus ? normalizePipelineStatus(pipelineStatus) : undefined;
   let updatedFollowUps: FollowUpEntry[] = [entry];
 
-  // Optimistically update local cache mirror
   try {
     const raw = localStorage.getItem(CLOUD_QUOTES_CACHE_KEY);
     if (raw) {
       const list: SavedQuoteSummary[] = JSON.parse(raw);
-      const idx = list.findIndex(q => q.id === id);
+      const idx = list.findIndex((q) => q.id === id);
       if (idx >= 0) {
         const existing = Array.isArray(list[idx].followUps) ? list[idx].followUps! : [];
         updatedFollowUps = [entry, ...existing];
@@ -848,111 +777,131 @@ export async function addFollowUpToQuotationInFirestore(
         localStorage.setItem(CLOUD_QUOTES_CACHE_KEY, JSON.stringify(list));
       }
     }
-  } catch (e) {}
+  } catch {}
 
   addFollowUpToQuotationLocal(id, entry, normStatus);
 
-  if (isCloudQuotaExceeded()) {
-    return updatedFollowUps;
-  }
-
   try {
-    const docRef = doc(db, QUOTATIONS_COLLECTION, id);
-    const snap = await getDoc(docRef);
-    const existingCloud: FollowUpEntry[] = snap.exists() && Array.isArray(snap.data()?.followUps)
-      ? snap.data()!.followUps
+    const { data: existingRow, error: fetchErr } = await supabase
+      .from('quotations')
+      .select('payload')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (fetchErr) throw fetchErr;
+
+    const existingPayload = (existingRow?.payload || {}) as Quotation;
+    const existingCloud: FollowUpEntry[] = Array.isArray(existingPayload.followUps)
+      ? existingPayload.followUps
       : [];
     updatedFollowUps = [entry, ...existingCloud];
 
-    const payload: Record<string, any> = {
-      followUps: sanitizeForFirestore(updatedFollowUps),
+    const nextPayload: Record<string, any> = {
+      ...existingPayload,
+      followUps: updatedFollowUps,
       lastFollowUpAt: entry.createdAt,
       lastFollowUpNote: entry.note,
       lastFollowUpBy: entry.loggedBy,
       updatedAt: nowIso
     };
     if (entry.nextFollowUpDate !== undefined) {
-      payload.nextFollowUpDate = entry.nextFollowUpDate;
+      nextPayload.nextFollowUpDate = entry.nextFollowUpDate;
     }
     if (normStatus) {
-      payload.pipelineStatus = normStatus;
+      nextPayload.pipelineStatus = normStatus;
     }
 
-    await setDoc(docRef, sanitizeForFirestore(payload), { merge: true });
+    const updateCols: Record<string, any> = {
+      last_follow_up_at: entry.createdAt,
+      last_follow_up_note: entry.note,
+      last_follow_up_by: entry.loggedBy,
+      updated_at: nowIso,
+      payload: nextPayload
+    };
+    if (entry.nextFollowUpDate !== undefined) {
+      updateCols.next_follow_up_date = entry.nextFollowUpDate;
+    }
+    if (normStatus) {
+      updateCols.pipeline_status = normStatus;
+    }
+
+    const { error: updErr } = await supabase
+      .from('quotations')
+      .update(updateCols)
+      .eq('id', id);
+
+    if (updErr) throw updErr;
     return updatedFollowUps;
   } catch (err) {
-    if (isFirestoreQuotaExceededError(err)) {
-      markCloudQuotaExceeded();
-      console.warn("[Cloud Quota Notice] Follow-up save: Firestore daily quota reached. Saved in local cache.");
-      return updatedFollowUps;
-    }
-    console.warn("Notice saving follow-up to Firestore:", err);
+    console.warn('Notice saving follow-up to Supabase:', err);
     throw err;
   }
 }
 
 /**
- * Updates pipeline status of a quote in Firestore and local mirror.
+ * Updates pipeline status of a quote in Supabase and local mirror.
  */
 export async function updateQuotationPipelineStatusInFirestore(
-  id: string, 
+  id: string,
   pipelineStatus: PipelineStatus
 ): Promise<void> {
   const normStatus = normalizePipelineStatus(pipelineStatus);
   const nowIso = new Date().toISOString();
 
-  // Optimistically update local cache mirror
   try {
     const raw = localStorage.getItem(CLOUD_QUOTES_CACHE_KEY);
     if (raw) {
       const list: SavedQuoteSummary[] = JSON.parse(raw);
-      const idx = list.findIndex(q => q.id === id);
+      const idx = list.findIndex((q) => q.id === id);
       if (idx >= 0) {
         list[idx].pipelineStatus = normStatus;
         list[idx].updatedAt = nowIso;
         localStorage.setItem(CLOUD_QUOTES_CACHE_KEY, JSON.stringify(list));
       }
     }
-  } catch (e) {}
+  } catch {}
 
   updateQuotationPipelineStatusInLocalStorage(id, normStatus);
 
-  if (isCloudQuotaExceeded()) {
-    return;
-  }
-
   try {
-    const docRef = doc(db, QUOTATIONS_COLLECTION, id);
-    await updateDoc(docRef, {
-      pipelineStatus: normStatus,
-      updatedAt: nowIso
-    });
+    const { data: existingRow } = await supabase
+      .from('quotations')
+      .select('payload')
+      .eq('id', id)
+      .maybeSingle();
+
+    const nextPayload = existingRow?.payload
+      ? { ...existingRow.payload, pipelineStatus: normStatus, updatedAt: nowIso }
+      : undefined;
+
+    const updateCols: Record<string, any> = {
+      pipeline_status: normStatus,
+      updated_at: nowIso
+    };
+    if (nextPayload) updateCols.payload = nextPayload;
+
+    const { error } = await supabase.from('quotations').update(updateCols).eq('id', id);
+    if (error) throw error;
   } catch (err) {
-    if (isFirestoreQuotaExceededError(err)) {
-      markCloudQuotaExceeded();
-      console.warn("[Cloud Quota Notice] Pipeline status update: Firestore daily quota reached. Saved in local cache.");
-      return;
-    }
-    console.warn("Notice updating quote pipeline status in Firestore:", err);
+    console.warn('Notice updating quote pipeline status in Supabase:', err);
     throw err;
   }
 }
 
 /**
- * Archives or restores a quotation in Firestore and local mirror.
+ * Archives or restores a quotation in Supabase and local mirror.
  */
 export async function archiveQuotationInFirestore(
-  id: string, 
+  id: string,
   isArchived: boolean = true
 ): Promise<void> {
   const nowIso = new Date().toISOString();
 
-  // Optimistically update local cache mirror
   try {
     const raw = localStorage.getItem(CLOUD_QUOTES_CACHE_KEY);
     if (raw) {
       const list: SavedQuoteSummary[] = JSON.parse(raw);
-      const idx = list.findIndex(q => q.id === id);
+      const idx = list.findIndex((q) => q.id === id);
       if (idx >= 0) {
         list[idx].archived = isArchived;
         if (isArchived) {
@@ -964,46 +913,57 @@ export async function archiveQuotationInFirestore(
         localStorage.setItem(CLOUD_QUOTES_CACHE_KEY, JSON.stringify(list));
       }
     }
-  } catch (e) {}
+  } catch {}
 
   archiveQuotationInLocalStorage(id, isArchived);
 
-  if (isCloudQuotaExceeded()) {
-    return;
-  }
-
   try {
-    const docRef = doc(db, QUOTATIONS_COLLECTION, id);
-    await updateDoc(docRef, {
+    const nextStatus = isArchived ? 'archived' : 'draft';
+    const { data: existingRow } = await supabase
+      .from('quotations')
+      .select('payload')
+      .eq('id', id)
+      .maybeSingle();
+
+    const nextPayload = existingRow?.payload
+      ? { ...existingRow.payload, archived: isArchived, status: nextStatus, updatedAt: nowIso }
+      : undefined;
+
+    const updateCols: Record<string, any> = {
       archived: isArchived,
-      status: isArchived ? 'archived' : 'draft',
-      updatedAt: nowIso
-    });
+      status: nextStatus,
+      updated_at: nowIso
+    };
+    if (nextPayload) updateCols.payload = nextPayload;
+
+    const { error } = await supabase.from('quotations').update(updateCols).eq('id', id);
+    if (error) throw error;
   } catch (err) {
-    if (isFirestoreQuotaExceededError(err)) {
-      markCloudQuotaExceeded();
-      console.warn("[Cloud Quota Notice] Archive status update: Firestore daily quota reached. Saved in local cache.");
-      return;
-    }
-    console.warn("Notice updating archive status in Firestore:", err);
+    console.warn('Notice updating archive status in Supabase:', err);
     throw err;
   }
 }
 
 /**
- * Saves quotation to Firestore with user information.
+ * Saves quotation to Supabase with author attribution and summary columns.
  */
 export async function saveQuotationToFirestore(
-  quote: Quotation, 
+  quote: Quotation,
   createNewVersion: boolean = false,
   authorName?: string,
   authorEmail?: string,
   revisionNote?: string
 ): Promise<Quotation> {
-  const user = auth.currentUser;
-  const resolvedAuthorName = authorName?.trim() || user?.displayName?.trim() || user?.email?.split('@')[0] || quote.salesExecutive || '';
+  const { data: userData } = await supabase.auth.getUser();
+  const user = userData?.user;
+  const metaName =
+    (typeof user?.user_metadata?.displayName === 'string' && user.user_metadata.displayName.trim()) ||
+    (typeof user?.user_metadata?.full_name === 'string' && user.user_metadata.full_name.trim()) ||
+    user?.email?.split('@')[0];
+
+  const resolvedAuthorName = authorName?.trim() || metaName || quote.salesExecutive || '';
   const resolvedAuthorEmail = authorEmail?.trim() || user?.email || quote.userEmail || '';
-  
+
   let finalQuote: Quotation = normalizeQuote(quote);
 
   if (createNewVersion) {
@@ -1013,30 +973,57 @@ export async function saveQuotationToFirestore(
     if (!finalQuote.version) finalQuote.version = 1;
   }
 
-  // Tag author info
   if (user) {
-    finalQuote.userId = user.uid;
+    finalQuote.userId = user.id;
     finalQuote.userEmail = user.email || '';
   }
-  if (resolvedAuthorName && (!finalQuote.salesExecutive || finalQuote.salesExecutive === 'Showroom Manager' || finalQuote.salesExecutive === 'Showroom Executive' || finalQuote.salesExecutive === 'Sales Executive')) {
+  if (
+    resolvedAuthorName &&
+    (!finalQuote.salesExecutive ||
+      finalQuote.salesExecutive === 'Showroom Manager' ||
+      finalQuote.salesExecutive === 'Showroom Executive' ||
+      finalQuote.salesExecutive === 'Sales Executive')
+  ) {
     finalQuote.salesExecutive = resolvedAuthorName;
   }
 
-  if (isCloudQuotaExceeded()) {
-    return finalQuote;
-  }
+  const totals = calculateQuoteTotals(finalQuote);
+  const normPipeline = normalizePipelineStatus(finalQuote.pipelineStatus || 'Draft');
+
+  const row = {
+    id: finalQuote.id,
+    quote_number: finalQuote.quoteNumber || 'KPS/DRAFT',
+    version: finalQuote.version || 1,
+    revision_note: finalQuote.revisionNote || '',
+    customer_name: finalQuote.customer?.name || 'Unnamed Customer',
+    customer_phone: finalQuote.customer?.phone || '-',
+    architect_name: finalQuote.customer?.architectName || '',
+    project_address: finalQuote.customer?.projectAddress || '',
+    total_amount: Math.round(totals.finalNetPayable),
+    total_mrp: Math.round(totals.totalMrp),
+    item_count: totals.totalItemsCount,
+    sales_executive: finalQuote.salesExecutive || resolvedAuthorEmail || 'Team Member',
+    user_id: finalQuote.userId || '',
+    user_email: finalQuote.userEmail || resolvedAuthorEmail || '',
+    status: finalQuote.status || 'draft',
+    pipeline_status: normPipeline,
+    archived: finalQuote.archived === true || finalQuote.status === 'archived',
+    next_follow_up_date: finalQuote.nextFollowUpDate || '',
+    last_follow_up_at: finalQuote.lastFollowUpAt || '',
+    last_follow_up_note: finalQuote.lastFollowUpNote || '',
+    last_follow_up_by: finalQuote.lastFollowUpBy || '',
+    payload: finalQuote,
+    created_at: finalQuote.createdAt || new Date().toISOString(),
+    updated_at: finalQuote.updatedAt || new Date().toISOString()
+  };
 
   try {
-    const docRef = doc(db, QUOTATIONS_COLLECTION, finalQuote.id);
-    const sanitizedPayload = sanitizeForFirestore(finalQuote);
-    await setDoc(docRef, sanitizedPayload, { merge: true });
+    const { error } = await supabase
+      .from('quotations')
+      .upsert(row, { onConflict: 'id' });
+    if (error) throw error;
   } catch (err) {
-    if (isFirestoreQuotaExceededError(err)) {
-      markCloudQuotaExceeded();
-      console.warn("[Cloud Quota Notice] Save quote: Firestore daily quota reached. Quote saved safely in local storage.");
-      return finalQuote;
-    }
-    console.warn("Notice saving quote to Firestore:", err);
+    console.warn('Notice saving quote to Supabase:', err);
     throw err;
   }
 
@@ -1044,93 +1031,76 @@ export async function saveQuotationToFirestore(
 }
 
 /**
- * Loads a full quotation document from Firestore.
+ * Loads a full quotation record from Supabase.
  */
 export async function loadQuotationFromFirestore(id: string): Promise<Quotation | null> {
-  if (isCloudQuotaExceeded()) {
-    return null;
-  }
-
   try {
-    const docRef = doc(db, QUOTATIONS_COLLECTION, id);
-    const snap = await getDoc(docRef);
-    if (snap.exists()) {
-      return normalizeQuote({ ...snap.data(), id: snap.id });
+    const { data, error } = await supabase
+      .from('quotations')
+      .select('id, payload')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (error) throw error;
+    if (data && data.payload) {
+      return normalizeQuote({ ...data.payload, id: data.id });
     }
   } catch (err) {
-    if (isFirestoreQuotaExceededError(err)) {
-      markCloudQuotaExceeded();
-      console.warn("[Cloud Quota Notice] Load quote: Firestore daily quota reached.");
-    } else {
-      console.warn("Notice loading quotation from Firestore:", err);
-    }
+    console.warn('Notice loading quotation from Supabase:', err);
   }
   return null;
 }
 
 /**
- * Deletes quotation from Firestore.
+ * Deletes quotation from Supabase.
  */
 export async function deleteQuotationFromFirestore(id: string): Promise<void> {
-  if (isCloudQuotaExceeded()) {
-    return;
-  }
-
   try {
-    const docRef = doc(db, QUOTATIONS_COLLECTION, id);
-    await deleteDoc(docRef);
+    const { error } = await supabase.from('quotations').delete().eq('id', id);
+    if (error) throw error;
   } catch (err) {
-    if (isFirestoreQuotaExceededError(err)) {
-      markCloudQuotaExceeded();
-      console.warn("[Cloud Quota Notice] Delete quote: Firestore daily quota reached.");
-      return;
-    }
-    console.warn("Notice deleting quotation from Firestore:", err);
+    console.warn('Notice deleting quotation from Supabase:', err);
     throw err;
   }
 }
 
 // -------------------------------------------------------------
-// SHOWROOM CONFIGURATION FIRESTORE INTEGRATION
+// SHOWROOM CONFIGURATION SUPABASE INTEGRATION
 // -------------------------------------------------------------
 
 export async function getShowroomInfoFromFirestore(): Promise<ShowroomInfo> {
-  if (isCloudQuotaExceeded()) {
-    return DEFAULT_SHOWROOM_INFO;
-  }
-
   try {
-    const docRef = doc(db, 'showroom', SHOWROOM_DOC);
-    const snap = await getDoc(docRef);
-    if (snap.exists()) {
-      return snap.data() as ShowroomInfo;
+    const { data, error } = await supabase
+      .from('showroom_settings')
+      .select('data')
+      .eq('id', SHOWROOM_DOC)
+      .maybeSingle();
+
+    if (error) throw error;
+    if (data && data.data) {
+      return data.data as ShowroomInfo;
     }
-  } catch (e: any) {
-    if (isFirestoreQuotaExceededError(e)) {
-      markCloudQuotaExceeded();
-      console.warn("[Cloud Quota Notice] Get showroom info: Firestore daily quota reached.");
-    } else {
-      console.warn("Using default showroom info", e);
-    }
+  } catch (e) {
+    console.warn('Using default showroom info', e);
   }
   return DEFAULT_SHOWROOM_INFO;
 }
 
 export async function saveShowroomInfoToFirestore(info: ShowroomInfo): Promise<void> {
-  if (isCloudQuotaExceeded()) {
-    return;
-  }
-
   try {
-    const docRef = doc(db, 'showroom', SHOWROOM_DOC);
-    await setDoc(docRef, sanitizeForFirestore(info), { merge: true });
-  } catch (e: any) {
-    if (isFirestoreQuotaExceededError(e)) {
-      markCloudQuotaExceeded();
-      console.warn("[Cloud Quota Notice] Save showroom info: Firestore daily quota reached. Saved in local storage.");
-      return;
-    }
-    console.warn("Notice saving showroom info to Firestore", e);
+    const { error } = await supabase
+      .from('showroom_settings')
+      .upsert(
+        {
+          id: SHOWROOM_DOC,
+          data: info,
+          updated_at: new Date().toISOString()
+        },
+        { onConflict: 'id' }
+      );
+    if (error) throw error;
+  } catch (e) {
+    console.warn('Notice saving showroom info to Supabase', e);
     throw e;
   }
 }

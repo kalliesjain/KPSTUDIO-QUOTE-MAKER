@@ -14,7 +14,9 @@ import {
   Upload,
   RotateCcw,
   Sparkles,
-  Info
+  Info,
+  Database,
+  AlertTriangle
 } from 'lucide-react';
 import { ShowroomInfo, ShowroomLogos } from '../types';
 import { useAuth } from '../context/AuthContext';
@@ -22,6 +24,11 @@ import {
   getShowroomInfoFromFirestore, 
   saveShowroomInfoToFirestore 
 } from '../services/firestoreService';
+import {
+  migrateAllFirebaseDataToSupabase,
+  syncLocalBrowserCacheToSupabase,
+  MigrationReport
+} from '../services/firebaseMigration';
 import { 
   DEFAULT_TEMPLATE_LOGOS, 
   getActiveTemplateLogos, 
@@ -93,8 +100,15 @@ export const ShowroomSettingsModal: React.FC<ShowroomSettingsModalProps> = ({
   showroom,
   onSaveShowroom
 }) => {
-  const { currentUser } = useAuth();
-  const [activeTab, setActiveTab] = useState<'details' | 'logos'>('details');
+  const { currentUser, userProfile } = useAuth();
+  const isAdmin =
+    userProfile?.role === 'admin' ||
+    currentUser?.email?.toLowerCase().trim() === 'kalliesjn007@gmail.com';
+  const [activeTab, setActiveTab] = useState<'details' | 'logos' | 'migration'>('details');
+  const [isMigrating, setIsMigrating] = useState(false);
+  const [migrationProgress, setMigrationProgress] = useState<string | null>(null);
+  const [migrationReport, setMigrationReport] = useState<MigrationReport | null>(null);
+  const [migrationError, setMigrationError] = useState<string | null>(null);
   const [form, setForm] = useState<ShowroomInfo>(() => ({
     ...showroom,
     customLogos: {
@@ -135,9 +149,46 @@ export const ShowroomSettingsModal: React.FC<ShowroomSettingsModalProps> = ({
       setSavedSuccess(true);
       setTimeout(() => setSavedSuccess(false), 2500);
     } catch (err) {
-      console.error('Failed to sync showroom info to Firestore:', err);
+      console.error('Failed to sync showroom info to Supabase:', err);
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleMigrateFromFirebase = async () => {
+    setIsMigrating(true);
+    setMigrationError(null);
+    setMigrationReport(null);
+    setMigrationProgress('Starting full Firebase -> Supabase transfer...');
+    try {
+      const report = await migrateAllFirebaseDataToSupabase((msg) => setMigrationProgress(msg));
+      setMigrationReport(report);
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      if (msg.toLowerCase().includes('resource-exhausted') || msg.toLowerCase().includes('quota')) {
+        setMigrationError(
+          'Firebase daily free read quota has not reset yet (resets daily at 1:30 PM IST). Please try again right after 1:30 PM IST.'
+        );
+      } else {
+        setMigrationError(msg);
+      }
+    } finally {
+      setIsMigrating(false);
+    }
+  };
+
+  const handleSyncBrowserCacheToSupabase = async () => {
+    setIsMigrating(true);
+    setMigrationError(null);
+    setMigrationReport(null);
+    setMigrationProgress('Checking this browser cache...');
+    try {
+      const report = await syncLocalBrowserCacheToSupabase((msg) => setMigrationProgress(msg));
+      setMigrationReport(report);
+    } catch (err: any) {
+      setMigrationError(err?.message || String(err));
+    } finally {
+      setIsMigrating(false);
     }
   };
 
@@ -235,7 +286,7 @@ export const ShowroomSettingsModal: React.FC<ShowroomSettingsModalProps> = ({
               <span>Showroom &amp; Master Branding Configuration</span>
             </h2>
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-medium bg-[#EAF3ED] text-[#2E5E42] border border-[#CBE2D4]">
-              <Cloud className="w-3 h-3 text-[#3F7D58]" /> Firestore Synced
+              <Cloud className="w-3 h-3 text-[#3F7D58]" /> Supabase Synced
             </span>
           </div>
 
@@ -295,6 +346,21 @@ export const ShowroomSettingsModal: React.FC<ShowroomSettingsModalProps> = ({
             </span>
           )}
         </button>
+
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('migration')}
+            className={`flex-1 py-2 px-3 rounded-md text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+              activeTab === 'migration'
+                ? 'bg-white text-[#1E3A5F] shadow-xs border border-[#E7E5E2]'
+                : 'text-[#6B6864] hover:text-[#1C1B1A]'
+            }`}
+          >
+            <Database className="w-3.5 h-3.5" />
+            <span>Firebase → Supabase Transfer</span>
+          </button>
+        )}
       </div>
 
       {/* Notification banner if logo changed */}
@@ -555,6 +621,85 @@ export const ShowroomSettingsModal: React.FC<ShowroomSettingsModalProps> = ({
             })}
           </div>
 
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* TAB 3: ADMIN ONE-CLICK FIREBASE -> SUPABASE TRANSFER */}
+      {/* ============================================================== */}
+      {activeTab === 'migration' && isAdmin && (
+        <div className="space-y-5">
+          <div className="bg-[#FAFAF9] border border-[#E7E5E2] rounded-xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-[#1E3A5F]/10 text-[#1E3A5F] flex items-center justify-center shrink-0">
+                <Database className="w-4 h-4" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-[#1C1B1A]">
+                  Transfer Existing Firebase Data into Supabase
+                </h3>
+                <p className="text-xs text-[#6B6864] leading-relaxed">
+                  Safely copy all team accounts, showroom settings, saved quotations, product catalog SKUs, and uploaded SKU photos into your new Supabase database without read limits.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-3 pt-1">
+              <button
+                type="button"
+                onClick={handleMigrateFromFirebase}
+                disabled={isMigrating}
+                className="bg-[#1E3A5F] hover:bg-[#162D4A] disabled:opacity-50 text-white font-semibold px-4 py-2 rounded-lg text-xs shadow-xs transition-all flex items-center gap-2 cursor-pointer"
+              >
+                <Cloud className="w-3.5 h-3.5" />
+                <span>{isMigrating ? 'Transferring...' : '1. Sign in with Google & Migrate All Firebase Data'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSyncBrowserCacheToSupabase}
+                disabled={isMigrating}
+                className="bg-white hover:bg-[#F4F3EE] disabled:opacity-50 text-[#1C1B1A] border border-[#E7E5E2] font-semibold px-4 py-2 rounded-lg text-xs shadow-xs transition-all flex items-center gap-2 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>2. Push This Browser Cache to Supabase</span>
+              </button>
+            </div>
+
+            {migrationProgress && (
+              <div className="p-3 bg-white border border-[#E7E5E2] rounded-lg text-xs text-[#1C1B1A] font-medium">
+                {migrationProgress}
+              </div>
+            )}
+
+            {migrationError && (
+              <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>{migrationError}</span>
+              </div>
+            )}
+
+            {migrationReport && (
+              <div className="p-4 bg-[#EAF3ED] border border-[#CBE2D4] rounded-lg text-xs text-[#2E5E42] space-y-1.5">
+                <p className="font-bold flex items-center gap-1.5">
+                  <Check className="w-4 h-4 text-[#3F7D58]" />
+                  Transfer Completed Successfully
+                </p>
+                <ul className="list-disc pl-5 space-y-0.5 font-mono text-[11px]">
+                  <li>Team Users: {migrationReport.usersMigrated}</li>
+                  <li>Showroom Config: {migrationReport.showroomMigrated ? 'Transferred' : 'Unchanged'}</li>
+                  <li>Quotations: {migrationReport.quotationsMigrated}</li>
+                  <li>Catalog SKUs: {migrationReport.productsMigrated}</li>
+                  <li>Uploaded SKU Photos: {migrationReport.photosMigrated}</li>
+                </ul>
+                {migrationReport.warnings.length > 0 && (
+                  <p className="text-[11px] text-amber-800 pt-1">
+                    Notes: {migrationReport.warnings.slice(0, 3).join(' | ')}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

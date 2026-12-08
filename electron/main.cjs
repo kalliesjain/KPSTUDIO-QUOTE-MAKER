@@ -166,6 +166,7 @@ async function createMainWindow() {
     const isAuthPopup =
       url.startsWith('https://accounts.google.com') ||
       url.includes('.firebaseapp.com/__/auth/') ||
+      url.includes('.supabase.co/auth/') ||
       url.startsWith('http://localhost:') ||
       url === 'about:blank';
 

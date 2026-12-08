@@ -1,19 +1,16 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { 
-  User, 
-  onAuthStateChanged, 
-  signInWithEmailAndPassword, 
-  createUserWithEmailAndPassword, 
-  signOut,
-  signInWithPopup,
-  updateProfile
-} from 'firebase/auth';
-import { doc, setDoc, getDoc, onSnapshot } from 'firebase/firestore';
-import { auth, googleProvider, db } from '../services/firebase';
+import { User as SupabaseUser } from '@supabase/supabase-js';
+import { supabase } from '../services/supabase';
 import { TeamUserProfile } from '../types';
 
+export interface AppUser {
+  uid: string;
+  email: string;
+  displayName: string;
+}
+
 interface AuthContextType {
-  currentUser: User | null;
+  currentUser: AppUser | null;
   userProfile: TeamUserProfile | null;
   loading: boolean;
   isApproved: boolean;
@@ -34,114 +31,261 @@ const AuthContext = createContext<AuthContextType>({
   logout: async () => {}
 });
 
+const ROOT_ADMIN_EMAIL = 'kalliesjn007@gmail.com';
+
+function toAppUser(user: SupabaseUser | null): AppUser | null {
+  if (!user) return null;
+  const meta = user.user_metadata || {};
+  const email = user.email || '';
+  const displayName =
+    (typeof meta.displayName === 'string' && meta.displayName.trim()) ||
+    (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
+    (typeof meta.name === 'string' && meta.name.trim()) ||
+    email.split('@')[0] ||
+    'Team Member';
+
+  return {
+    uid: user.id,
+    email,
+    displayName
+  };
+}
+
+export function mapRowToTeamUserProfile(row: any): TeamUserProfile {
+  return {
+    uid: row.uid,
+    email: row.email || '',
+    displayName: row.display_name || row.displayName || row.email?.split('@')[0] || 'Team Member',
+    role: row.role || 'sales_executive',
+    status: row.status || 'pending',
+    createdAt: row.created_at || row.createdAt || new Date().toISOString(),
+    approvedAt: row.approved_at || row.approvedAt || undefined,
+    approvedBy: row.approved_by || row.approvedBy || undefined
+  };
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
   const [userProfile, setUserProfile] = useState<TeamUserProfile | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
 
   useEffect(() => {
-    let profileUnsub: (() => void) | null = null;
+    let mounted = true;
+    let profileChannel: ReturnType<typeof supabase.channel> | null = null;
 
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      setCurrentUser(user);
-      if (user) {
-        // Listen to live user profile from Firestore users collection
-        try {
-          const userRef = doc(db, 'users', user.uid);
-          const snap = await getDoc(userRef);
-          
-          if (!snap.exists()) {
-            // Check if this is the bootstrapped Admin account
-            const isAdminBootstrap = (user.email?.toLowerCase().trim() === 'kalliesjn007@gmail.com');
-            
-            const initialProfile: TeamUserProfile = {
-              uid: user.uid,
-              email: user.email || '',
-              displayName: user.displayName || user.email?.split('@')[0] || (isAdminBootstrap ? 'Administrator' : 'Team Member'),
-              role: isAdminBootstrap ? 'admin' : 'sales_executive',
-              status: isAdminBootstrap ? 'active' : 'pending',
-              createdAt: new Date().toISOString(),
-              ...(isAdminBootstrap ? { approvedAt: new Date().toISOString(), approvedBy: 'System Bootstrap' } : {})
-            };
-            await setDoc(userRef, initialProfile);
-            setUserProfile(initialProfile);
-          } else {
-            const existingData = snap.data() as TeamUserProfile;
-            // If the user is kalliesjn007@gmail.com, ensure they are actively Admin
-            if (user.email?.toLowerCase().trim() === 'kalliesjn007@gmail.com' && (existingData.role !== 'admin' || existingData.status !== 'active')) {
-              const updatedAdminProfile: TeamUserProfile = {
-                ...existingData,
-                role: 'admin',
-                status: 'active',
-                approvedAt: existingData.approvedAt || new Date().toISOString(),
-                approvedBy: existingData.approvedBy || 'System Bootstrap'
-              };
-              await setDoc(userRef, updatedAdminProfile, { merge: true });
-              setUserProfile(updatedAdminProfile);
-            } else {
-              setUserProfile(existingData);
+    const cleanupChannel = () => {
+      if (profileChannel) {
+        supabase.removeChannel(profileChannel).catch(() => {});
+        profileChannel = null;
+      }
+    };
+
+    const syncUserProfile = async (appUser: AppUser) => {
+      const cleanEmail = appUser.email.toLowerCase().trim();
+      const isAdminBootstrap = cleanEmail === ROOT_ADMIN_EMAIL;
+
+      try {
+        let row: any = null;
+
+        const { data: byUid } = await supabase
+          .from('team_users')
+          .select('*')
+          .eq('uid', appUser.uid)
+          .maybeSingle();
+
+        row = byUid;
+
+        if (!row && cleanEmail) {
+          const { data: byEmail } = await supabase
+            .from('team_users')
+            .select('*')
+            .ilike('email', cleanEmail)
+            .maybeSingle();
+          row = byEmail;
+        }
+
+        if (!row) {
+          const nowIso = new Date().toISOString();
+          const newRecord = {
+            uid: appUser.uid,
+            email: cleanEmail || appUser.email,
+            display_name: appUser.displayName || (isAdminBootstrap ? 'Administrator' : 'Team Member'),
+            role: isAdminBootstrap ? 'admin' : 'sales_executive',
+            status: isAdminBootstrap ? 'active' : 'pending',
+            created_at: nowIso,
+            approved_at: isAdminBootstrap ? nowIso : null,
+            approved_by: isAdminBootstrap ? 'System Bootstrap' : null
+          };
+
+          const { data: inserted, error: insertErr } = await supabase
+            .from('team_users')
+            .upsert(newRecord, { onConflict: 'email' })
+            .select()
+            .maybeSingle();
+
+          if (insertErr) {
+            console.warn('Supabase user profile insert notice:', insertErr);
+          }
+          if (mounted) {
+            setUserProfile(mapRowToTeamUserProfile(inserted || newRecord));
+          }
+        } else {
+          const updates: Record<string, any> = {};
+          if (row.uid !== appUser.uid) {
+            updates.uid = appUser.uid;
+          }
+          if (isAdminBootstrap && (row.role !== 'admin' || row.status !== 'active')) {
+            updates.role = 'admin';
+            updates.status = 'active';
+            updates.approved_at = row.approved_at || new Date().toISOString();
+            updates.approved_by = row.approved_by || 'System Bootstrap';
+          }
+
+          let activeRow = row;
+          if (Object.keys(updates).length > 0 && cleanEmail) {
+            const { data: updatedRow, error: updErr } = await supabase
+              .from('team_users')
+              .update(updates)
+              .ilike('email', cleanEmail)
+              .select()
+              .maybeSingle();
+            if (!updErr && updatedRow) {
+              activeRow = updatedRow;
             }
           }
 
-
-          // Setup real-time listener for profile status changes (e.g. approval / disable)
-          profileUnsub = onSnapshot(userRef, (docSnap) => {
-            if (docSnap.exists()) {
-              setUserProfile(docSnap.data() as TeamUserProfile);
-            }
-          });
-        } catch (err) {
-          console.warn('Firestore user profile sync warning:', err);
+          if (mounted) {
+            setUserProfile(mapRowToTeamUserProfile(activeRow));
+          }
         }
+
+        // Subscribe to real-time approval/role updates for this user
+        cleanupChannel();
+        profileChannel = supabase
+          .channel(`team_user_${appUser.uid}`)
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'team_users'
+            },
+            (payload) => {
+              const next: any = payload.new;
+              if (!next) return;
+              const matches =
+                next.uid === appUser.uid ||
+                (cleanEmail && (next.email || '').toLowerCase().trim() === cleanEmail);
+              if (matches && mounted) {
+                setUserProfile(mapRowToTeamUserProfile(next));
+              }
+            }
+          )
+          .subscribe();
+      } catch (err) {
+        console.warn('Supabase user profile sync warning:', err);
+      }
+    };
+
+    const handleSessionUser = async (supaUser: SupabaseUser | null) => {
+      const mapped = toAppUser(supaUser);
+      if (!mounted) return;
+      setCurrentUser(mapped);
+
+      if (mapped) {
+        await syncUserProfile(mapped);
       } else {
+        cleanupChannel();
         setUserProfile(null);
       }
-      setLoading(false);
+
+      if (mounted) setLoading(false);
+    };
+
+    // Initial session check
+    supabase.auth
+      .getSession()
+      .then(({ data }) => handleSessionUser(data.session?.user || null))
+      .catch(() => {
+        if (mounted) setLoading(false);
+      });
+
+    // Live auth state listener
+    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
+      handleSessionUser(session?.user || null);
     });
 
     return () => {
-      unsubscribe();
-      if (profileUnsub) profileUnsub();
+      mounted = false;
+      cleanupChannel();
+      authListener.subscription.unsubscribe();
     };
   }, []);
 
   const loginWithEmail = async (email: string, pass: string) => {
-    await signInWithEmailAndPassword(auth, email, pass);
+    const { error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password: pass
+    });
+    if (error) throw error;
   };
 
   const registerWithEmail = async (email: string, pass: string, displayName?: string) => {
-    const res = await createUserWithEmailAndPassword(auth, email, pass);
-    if (displayName && res.user) {
-      await updateProfile(res.user, { displayName });
+    const cleanName = displayName?.trim() || email.split('@')[0] || 'Team Member';
+    const { data, error } = await supabase.auth.signUp({
+      email: email.trim(),
+      password: pass,
+      options: {
+        data: {
+          displayName: cleanName,
+          full_name: cleanName
+        }
+      }
+    });
+    if (error) throw error;
+
+    if (data.user && !data.session) {
+      throw new Error(
+        'Account created! Please check your email inbox and click the confirmation link, then sign in.'
+      );
     }
   };
 
   const loginWithGoogle = async () => {
-    await signInWithPopup(auth, googleProvider);
+    const redirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo
+      }
+    });
+    if (error) throw error;
   };
 
   const logout = async () => {
     setUserProfile(null);
-    await signOut(auth);
+    const { error } = await supabase.auth.signOut();
+    if (error) throw error;
   };
 
-  const isApproved = !!currentUser && (
-    (currentUser.email?.toLowerCase().trim() === 'kalliesjn007@gmail.com') ||
-    (userProfile !== null && userProfile.status === 'active')
-  );
-
+  const isApproved =
+    !!currentUser &&
+    (currentUser.email.toLowerCase().trim() === ROOT_ADMIN_EMAIL ||
+      (userProfile !== null && userProfile.status === 'active'));
 
   return (
-    <AuthContext.Provider value={{ 
-      currentUser, 
-      userProfile, 
-      loading, 
-      isApproved, 
-      loginWithEmail, 
-      registerWithEmail, 
-      loginWithGoogle, 
-      logout 
-    }}>
+    <AuthContext.Provider
+      value={{
+        currentUser,
+        userProfile,
+        loading,
+        isApproved,
+        loginWithEmail,
+        registerWithEmail,
+        loginWithGoogle,
+        logout
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );
@@ -150,4 +294,3 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 export function useAuth() {
   return useContext(AuthContext);
 }
-

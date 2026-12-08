@@ -14,10 +14,7 @@ export default defineConfig({
       'react',
       'react-dom',
       'lucide-react',
-      'firebase/app',
-      'firebase/auth',
-      'firebase/firestore',
-      'firebase/storage'
+      '@supabase/supabase-js'
     ]
   }
 });

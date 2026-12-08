@@ -15,6 +15,7 @@
     "electron:build": "npm run build && electron-builder --win"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "exceljs": "^4.4.0",
     "firebase": "^12.17.1",
     "jspdf": "^2.5.1",
