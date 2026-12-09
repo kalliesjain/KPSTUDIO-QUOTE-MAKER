@@ -202,22 +202,60 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (mounted) setLoading(false);
     };
 
+    const forwardPopupSessionToOpener = (session: { access_token?: string; refresh_token?: string } | null) => {
+      if (typeof window === 'undefined' || !session?.access_token || !session?.refresh_token) return;
+      if (!window.opener || window.opener === window) return;
+      const isOAuthCallback =
+        window.location.hash.includes('access_token=') ||
+        new URLSearchParams(window.location.search).has('code');
+      if (!isOAuthCallback) return;
+
+      try {
+        window.opener.postMessage(
+          {
+            type: 'KPSTUDIO_OAUTH_SESSION',
+            access_token: session.access_token,
+            refresh_token: session.refresh_token
+          },
+          window.location.origin
+        );
+        setTimeout(() => window.close(), 150);
+      } catch {
+        // Ignore if opener is cross-origin or closed
+      }
+    };
+
+    const handleOAuthMessage = async (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (event.data?.type !== 'KPSTUDIO_OAUTH_SESSION') return;
+      const { access_token, refresh_token } = event.data;
+      if (access_token && refresh_token) {
+        await supabase.auth.setSession({ access_token, refresh_token });
+      }
+    };
+    window.addEventListener('message', handleOAuthMessage);
+
     // Initial session check
     supabase.auth
       .getSession()
-      .then(({ data }) => handleSessionUser(data.session?.user || null))
+      .then(({ data }) => {
+        forwardPopupSessionToOpener(data.session);
+        return handleSessionUser(data.session?.user || null);
+      })
       .catch(() => {
         if (mounted) setLoading(false);
       });
 
     // Live auth state listener
     const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
+      forwardPopupSessionToOpener(session);
       handleSessionUser(session?.user || null);
     });
 
     return () => {
       mounted = false;
       cleanupChannel();
+      window.removeEventListener('message', handleOAuthMessage);
       authListener.subscription.unsubscribe();
     };
   }, []);
@@ -253,6 +291,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const loginWithGoogle = async () => {
     const redirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
+    let isEmbeddedFrame = false;
+    if (typeof window !== 'undefined') {
+      try {
+        isEmbeddedFrame = window.self !== window.top;
+      } catch {
+        isEmbeddedFrame = true;
+      }
+    }
+
+    if (isEmbeddedFrame) {
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo,
+          skipBrowserRedirect: true
+        }
+      });
+      if (error) throw error;
+      if (!data?.url) {
+        throw new Error('Could not start Google Sign-In. Please open kpstudio.ai.studio in a new tab.');
+      }
+
+      const popup = window.open(
+        data.url,
+        'kpstudio_google_oauth',
+        'width=520,height=680,menubar=no,toolbar=no,status=no'
+      );
+      if (!popup || popup.closed) {
+        throw new Error(
+          'Sign-in popup was blocked inside the embedded preview. Click "Open kpstudio.ai.studio in new tab" below.'
+        );
+      }
+      return;
+    }
+
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {

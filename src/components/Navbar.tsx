@@ -151,7 +151,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
             {/* Cloud User Profile Widget */}
             <div className="flex items-center space-x-2 bg-[#FAFAF9] py-1.5 px-2.5 rounded-lg border border-[#E7E5E2]">
-              <div className="w-2 h-2 rounded-full bg-[#3F7D58] shrink-0" title="Connected to Firebase Cloud Firestore" />
+              <div className="w-2 h-2 rounded-full bg-[#3F7D58] shrink-0" title="Connected to Supabase Cloud" />
               <div className="text-xs font-medium text-[#1C1B1A] truncate max-w-[80px] sm:max-w-[120px]">
                 {currentUser?.displayName || currentUser?.email?.split('@')[0] || 'Team User'}
               </div>

@@ -304,6 +304,25 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
             <span>Sign In with Work Google Account</span>
           </button>
 
+          {(() => {
+            try {
+              return typeof window !== 'undefined' && window.self !== window.top;
+            } catch {
+              return true;
+            }
+          })() && (
+            <div className="mt-3 text-center">
+              <a
+                href="https://kpstudio.ai.studio/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-600 hover:text-sky-700 underline"
+              >
+                <span>Open kpstudio.ai.studio in new tab for direct Google Sign-In</span>
+              </a>
+            </div>
+          )}
+
           <div className="mt-5 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
             <span>Secure Supabase Cloud Auth</span>
             <span className="text-emerald-600 font-semibold flex items-center gap-1">
