@@ -271,20 +271,28 @@ export async function exportQuotationToExcel(rawQuote: Quotation, showroom: Show
       addedRow.getCell(14).numFmt = '#,##0';
       addedRow.getCell(14).font = { bold: true, size: 9.5, color: { argb: 'FF0F172A' } };
 
-      // Anchor embedded thumbnail inside Column C using twoCellAnchor (valid OOXML editAs="oneCell")
+      // Anchor embedded thumbnail inside Column C using oneCellAnchor with exact EMU offsets/size
+      // so Excel/Sheets preserves true 1:1 image aspect ratio regardless of column width units.
       if (thumb) {
-        const colPx = 96; // Column C width 13 ≈ 96px
+        const EMU_PER_PX = 9525;
+        const colPx = 96; // Column C width 13 ≈ 96px at 96 DPI
         const rowPx = 66.67; // Row height 50pt ≈ 66.67px
-        const fracW = Math.min(0.88, thumb.width / colPx);
-        const fracH = Math.min(0.86, thumb.height / rowPx);
-        const padX = (1 - fracW) / 2;
-        const padY = (1 - fracH) / 2;
+        const padLeftPx = Math.max(2, Math.round((colPx - thumb.width) / 2));
+        const padTopPx = Math.max(2, Math.round((rowPx - thumb.height) / 2));
         const row0 = rNum - 1;
         worksheet.addImage(thumb.imageId, {
-          tl: { col: 2 + padX, row: row0 + padY },
-          br: { col: 2 + padX + fracW, row: row0 + padY + fracH },
+          tl: {
+            nativeCol: 2,
+            nativeColOff: padLeftPx * EMU_PER_PX,
+            nativeRow: row0,
+            nativeRowOff: padTopPx * EMU_PER_PX
+          },
+          ext: {
+            width: thumb.width,
+            height: thumb.height
+          },
           editAs: 'oneCell'
-        });
+        } as any);
       }
     });
 
