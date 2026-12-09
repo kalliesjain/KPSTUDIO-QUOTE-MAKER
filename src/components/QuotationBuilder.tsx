@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { 
   FileSpreadsheet, 
   Download, 
@@ -207,14 +207,43 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   // Trigger PDF Generation with current options
   const handleGeneratePdf = async () => {
     setIsExportingPdf(true);
+    setExcelError(null);
     try {
       await exportQuotationToPdf(quote, showroom, pdfOptions);
-    } catch (err) {
+    } catch (err: any) {
       console.error('PDF export error', err);
+      setExcelError(err?.message || 'Failed to export PDF file. Please try again.');
     } finally {
       setIsExportingPdf(false);
       setShowPdfModal(false);
     }
+  };
+
+  // Unique Price Series / Segments in current quotation (e.g. G2, G3, G4, G5, G7, AS, AST)
+  const availableSeries = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const sec of quote.sections || []) {
+      for (const item of sec.items || []) {
+        const seg = (item.product?.priceSegment || 'Other').trim().toUpperCase();
+        counts.set(seg, (counts.get(seg) || 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([series, count]) => ({ series, count }));
+  }, [quote.sections]);
+
+  const toggleSeriesFilter = (series: string) => {
+    setPdfOptions(prev => {
+      const current = prev.selectedPriceSegments || [];
+      const next = current.includes(series)
+        ? current.filter(s => s !== series)
+        : [...current, series];
+      return {
+        ...prev,
+        selectedPriceSegments: next.length > 0 ? next : undefined
+      };
+    });
   };
 
   // Grand Totals Calculation
@@ -558,6 +587,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       showSerialNumberColumn: true,
                       showSkuCodeColumn: true,
                       showImageColumn: true,
+                      showPriceSegmentColumn: true,
                       showMrpColumn: true,
                       showQuantityColumn: true,
                       showTotalMrpColumn: true,
@@ -578,6 +608,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       showSerialNumberColumn: true,
                       showSkuCodeColumn: true,
                       showImageColumn: true,
+                      showPriceSegmentColumn: true,
                       showMrpColumn: true,
                       showQuantityColumn: true,
                       showTotalMrpColumn: false,
@@ -598,6 +629,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       showSerialNumberColumn: true,
                       showSkuCodeColumn: false,
                       showImageColumn: true,
+                      showPriceSegmentColumn: false,
                       showMrpColumn: true,
                       showQuantityColumn: true,
                       showTotalMrpColumn: false,
@@ -618,6 +650,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       showSerialNumberColumn: true,
                       showSkuCodeColumn: true,
                       showImageColumn: true,
+                      showPriceSegmentColumn: true,
                       showMrpColumn: false,
                       showQuantityColumn: true,
                       showTotalMrpColumn: false,
@@ -632,6 +665,45 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 </button>
               </div>
 
+              {/* Filter by Series (G3 / G4 / etc.) */}
+              {availableSeries.length > 0 && (
+                <div className="bg-[#FAFAF9] p-3.5 rounded-xl border border-[#E7E5E2] text-xs space-y-2">
+                  <div className="text-[11px] font-semibold text-[#1E3A5F] uppercase tracking-wider">
+                    Filter by Series (G3 / G4 / etc.)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setPdfOptions(p => ({ ...p, selectedPriceSegments: undefined }))}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                        !pdfOptions.selectedPriceSegments || pdfOptions.selectedPriceSegments.length === 0
+                          ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]'
+                          : 'bg-white text-[#6B6864] border-[#E7E5E2] hover:bg-[#F0EFEA]'
+                      }`}
+                    >
+                      All Series
+                    </button>
+                    {availableSeries.map(({ series, count }) => {
+                      const isSelected = (pdfOptions.selectedPriceSegments || []).includes(series);
+                      return (
+                        <button
+                          key={series}
+                          type="button"
+                          onClick={() => toggleSeriesFilter(series)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]'
+                              : 'bg-white text-[#1C1B1A] border-[#E7E5E2] hover:bg-[#EBF1F7]'
+                          }`}
+                        >
+                          {series} <span className="opacity-70">({count})</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Column Visibility Grid */}
               <div className="bg-[#FAFAF9] p-3.5 rounded-xl border border-[#E7E5E2] text-xs space-y-2.5">
                 <div className="text-[11px] font-semibold text-[#1E3A5F] uppercase tracking-wider">
@@ -642,6 +714,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                     { key: 'showSerialNumberColumn', label: 'Serial # (S/R)' },
                     { key: 'showSkuCodeColumn', label: 'SKU Code' },
                     { key: 'showImageColumn', label: 'Product Image' },
+                    { key: 'showPriceSegmentColumn', label: 'Series (G3/G4)' },
                     { key: 'showMrpColumn', label: 'Unit MRP' },
                     { key: 'showQuantityColumn', label: 'Quantity (QTY)' },
                     { key: 'showTotalMrpColumn', label: 'Total MRP' },

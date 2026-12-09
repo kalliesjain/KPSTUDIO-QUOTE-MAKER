@@ -47,6 +47,7 @@ export interface PdfExportOptions {
   showQuantityColumn?: boolean;
   showOfferPriceColumn?: boolean;
   showPriceSegmentColumn: boolean;
+  selectedPriceSegments?: string[];
   showSerialNumberColumn: boolean;
   showSkuCodeColumn?: boolean;
   showImageColumn?: boolean;

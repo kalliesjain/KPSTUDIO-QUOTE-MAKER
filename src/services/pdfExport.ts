@@ -1,3 +1,5 @@
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import { Quotation, ShowroomInfo, PdfExportOptions, QuoteSection } from '../types';
 import { normalizeQuote, calculateSectionTotals, calculateQuoteTotals, getAllQuoteItems } from '../utils/quoteUtils';
 import { getCachedSkuPhoto, fetchSkuPhoto } from './productPhotoService';
@@ -302,7 +304,7 @@ export async function generateMasterTemplatePdf(
   showroom: ShowroomInfo,
   options?: PdfExportOptions
 ): Promise<any> {
-  const quote = normalizeQuote(rawQuote);
+  const normalizedQuote = normalizeQuote(rawQuote);
   const opts: PdfExportOptions = {
     showMrpColumn: true,
     showDiscountColumn: true,
@@ -318,13 +320,29 @@ export async function generateMasterTemplatePdf(
     ...(options || {})
   };
 
+  const selectedSegments = (opts.selectedPriceSegments || [])
+    .map(s => s.trim().toUpperCase())
+    .filter(Boolean);
+
+  const quote: Quotation =
+    selectedSegments.length > 0
+      ? {
+          ...normalizedQuote,
+          sections: normalizedQuote.sections.map(sec => ({
+            ...sec,
+            items: (sec.items || []).filter(item => {
+              const seg = (item.product.priceSegment || 'Other').trim().toUpperCase();
+              return selectedSegments.includes(seg);
+            })
+          }))
+        }
+      : normalizedQuote;
+
   const showImageCol = opts.showImageColumn !== false;
   const showOfferCol = opts.showOfferPriceColumn !== false;
+  const showSeriesCol = opts.showPriceSegmentColumn !== false;
   const includeLogos = opts.includeCompanyHeaderFooter !== false;
   const loadedImages = showImageCol ? await preloadQuoteImages(quote) : new Map<string, string>();
-
-  const { default: jsPDF } = await import('jspdf');
-  const { default: autoTable } = await import('jspdf-autotable');
 
   const doc = new jsPDF({
     orientation: 'landscape',
@@ -338,13 +356,18 @@ export async function generateMasterTemplatePdf(
   const rightMargin = 285;
   const printableWidth = 273; // 297 - 24
 
-  // Filter sections with items, or keep section 1 if none
-  const validSections = quote.sections.filter(s => (s.items && s.items.length > 0) || quote.sections.length === 1);
+  // Filter sections with items (and keep section 1 if nothing filtered out on empty quote)
+  const validSections = quote.sections.filter(
+    s => (s.items && s.items.length > 0) || (selectedSegments.length === 0 && quote.sections.length === 1)
+  );
+  if (selectedSegments.length > 0 && validSections.length === 0) {
+    throw new Error(`No items found for series: ${selectedSegments.join(', ')}`);
+  }
   const sectionsToRender = validSections.length > 0 ? validSections : quote.sections;
 
   // Build active columns dynamically based on user options while preserving full 273mm table width
   interface PdfColumnDef {
-    key: 'sr' | 'sku' | 'image' | 'desc' | 'mrp' | 'qty' | 'totalMrp' | 'disc' | 'offer';
+    key: 'sr' | 'sku' | 'image' | 'desc' | 'seg' | 'mrp' | 'qty' | 'totalMrp' | 'disc' | 'offer';
     header: string;
     width: number;
     halign: 'left' | 'center' | 'right';
@@ -363,6 +386,9 @@ export async function generateMasterTemplatePdf(
   }
   const descCol: PdfColumnDef = { key: 'desc', header: 'DESCRIPTION', width: 0, halign: 'left' };
   activeCols.push(descCol);
+  if (showSeriesCol) {
+    activeCols.push({ key: 'seg', header: 'SERIES', width: 14, halign: 'center', fontStyle: 'bold' });
+  }
   if (opts.showMrpColumn !== false) {
     activeCols.push({ key: 'mrp', header: 'MRP', width: 22, halign: 'right' });
   }
@@ -408,6 +434,7 @@ export async function generateMasterTemplatePdf(
       const sr = `${itemIdx + 1}`;
       const sku = item.product.skuCode;
       const desc = item.product.description || 'GROHE Fitting';
+      const seg = item.product.priceSegment || '-';
       const mrpVal = item.product.mrp || 0;
       const qty = item.quantity || 1;
       const totalMrp = mrpVal * qty;
@@ -421,6 +448,7 @@ export async function generateMasterTemplatePdf(
           case 'sku': return sku;
           case 'image': return ''; // Handled in didDrawCell
           case 'desc': return desc;
+          case 'seg': return seg;
           case 'mrp': return mrpVal > 0 ? mrpVal.toLocaleString('en-IN') : '-';
           case 'qty': return `${qty}`;
           case 'totalMrp': return totalMrp > 0 ? totalMrp.toLocaleString('en-IN') : '-';

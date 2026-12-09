@@ -1,3 +1,4 @@
+import ExcelJS from 'exceljs';
 import { Quotation, ShowroomInfo } from '../types';
 import { normalizeQuote, calculateSectionTotals, calculateQuoteTotals } from '../utils/quoteUtils';
 import { preloadQuoteImages } from './pdfExport';
@@ -74,8 +75,7 @@ async function prepareImageForExcel(dataUrl: string): Promise<PreparedExcelImage
 }
 
 export async function exportQuotationToExcel(rawQuote: Quotation, showroom: ShowroomInfo): Promise<void> {
-  const ExcelJSModule = await import('exceljs');
-  const ExcelJS = (ExcelJSModule as any).default || ExcelJSModule;
+  const ExcelLib = (ExcelJS as any).default || ExcelJS;
 
   const quote = normalizeQuote(rawQuote);
   const dateStr = new Date(quote.createdAt).toLocaleDateString('en-IN', {
@@ -89,7 +89,7 @@ export async function exportQuotationToExcel(rawQuote: Quotation, showroom: Show
   // Preload all unique SKU images once (reuses local/memory cache + Firestore photo fallback)
   const rawImageMap = await preloadQuoteImages(quote);
 
-  const workbook = new ExcelJS.Workbook();
+  const workbook = new ExcelLib.Workbook();
   workbook.creator = showroom.name || 'KP Studio';
   workbook.created = new Date();
 
