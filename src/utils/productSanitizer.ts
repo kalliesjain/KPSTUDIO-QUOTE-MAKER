@@ -52,8 +52,10 @@ export function sanitizeProductRecord(item: GroheProduct): ProductSanitizeResult
     rawSku.startsWith(',Selection') ||
     rawSku === '32010000' || // Remove any previously fabricated artifact
     rawSku === '32010' ||    // 32010 was an MRP value, not a SKU
-    rawGroup.includes(',') ||
-    rawType.includes(',') ||
+    rawGroup.split(',').length >= 3 ||
+    rawGroup.includes(',Direct Dealer,') ||
+    rawGroup.includes(',Active,') ||
+    rawType.split(',').length >= 3 ||
     (rawDesc.split(',').length >= 4 && (rawDesc.includes('Active') || rawDesc.includes('Dealer') || rawDesc.includes('Selection')));
 
   if (hasRawCsvTokens) {

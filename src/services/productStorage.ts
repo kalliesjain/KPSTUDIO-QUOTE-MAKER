@@ -397,11 +397,13 @@ export function detectBrandFromRow(
   const skuUpper = String(sku || '').toUpperCase();
   const fileUpper = String(fileName || '').toUpperCase();
 
-  // 2. Astral detection
+  // 2. Astral detection (faucets AF*, sanitaryware AS[A-Z]{2}\d*, spares RM[A-Z]{2}\d*, AST-*)
   if (
     segUpper === 'AST' ||
     segUpper.includes('ASTRAL') ||
     skuUpper.startsWith('AF') ||
+    /^AS[A-Z]{2}\d+/.test(skuUpper) ||
+    /^RM[A-Z]{2}\d+/.test(skuUpper) ||
     skuUpper.startsWith('AST-') ||
     skuUpper.startsWith('ASTRAL') ||
     descUpper.includes('ASTRAL') ||
@@ -777,7 +779,9 @@ export async function parseExcelProductList(buffer: ArrayBuffer | Uint8Array, fi
         }).length;
         if (nonPlaceholderCells >= 3) validDataRows++;
       }
-      const score = validDataRows > 0 ? candidateRows.length + (sheetName.toLowerCase().includes('base') ? 10000 : 0) : 0;
+      const lowerSheet = sheetName.toLowerCase();
+      const sheetBoost = lowerSheet.includes('base') || lowerSheet.includes('price master') ? 10000 : 0;
+      const score = validDataRows > 0 ? candidateRows.length + sheetBoost : 0;
       if (score > bestScore) {
         bestScore = score;
         rawRows = candidateRows;
@@ -804,6 +808,7 @@ export async function parseExcelProductList(buffer: ArrayBuffer | Uint8Array, fi
     let colOrigin = -1;
     let colType = -1;
     let colTypeGroup = -1;
+    let colFinish = -1;
 
     // Pass 1: Exact / Specialized column names
     headers.forEach((h, idx) => {
@@ -811,17 +816,19 @@ export async function parseExcelProductList(buffer: ArrayBuffer | Uint8Array, fi
       if (n === 'brand' || n === 'brandname' || n === 'make' || n === 'manufacturer' || n === 'company') {
         colBrand = idx;
       } else if (n === 'skucode' || n === 'sku' || n === 'itemcode' || n === 'productcode' || n === 'matnr' || n === 'material' || n === 'materialcode' || n === 'code' || n === 'trim') {
-        if (colSku === -1 || n === 'skucode' || n === 'material') colSku = idx;
+        if (colSku === -1 || n === 'skucode' || n === 'material' || n === 'productcode') colSku = idx;
       } else if (n === 'description' || n === 'itemdescription' || n === 'matdesc' || n === 'materialdesc' || n === 'materialdescription' || n === 'productname' || n === 'materialtext' || n === 'desc') {
         if (colDesc === -1 || n === 'matdesc' || n === 'description') colDesc = idx;
       } else if (n === 'pricesegment' || n === 'segment' || n === 'priceseg' || n === 'tier' || n.startsWith('pricesegment')) {
         colSegment = idx;
-      } else if (n === 'designgroup' || n === 'designgroupa' || n === 'group' || n === 'collection' || n === 'family' || n.startsWith('designgroup')) {
+      } else if (n === 'designgroup' || n === 'designgroupa' || n === 'group' || n === 'collection' || n === 'family' || n === 'categoryseries' || n === 'series' || n.startsWith('designgroup')) {
         colGroup = idx;
-      } else if (n === 'producttype' || n === 'category' || n === 'prodtype') {
+      } else if (n === 'producttype' || n === 'category' || n === 'prodtype' || n === 'categoryseries') {
         colType = idx;
       } else if (n === 'producttypegroup' || n === 'categorygroup' || n === 'typegroup' || n === 'prodtypegroup') {
         colTypeGroup = idx;
+      } else if (n === 'finish' || n === 'colour' || n === 'color') {
+        colFinish = idx;
       } else if (n === 'mrp' || n === 'mrpinr' || n === 'mrpininr' || n === 'listprice' || n === 'grossprice' || n === 'retailprice') {
         colMrp = idx;
       } else if (n === 'dp' || n === 'dpinr' || n === 'dpininr' || n === 'dealerprice' || n === 'netprice' || n === 'distributorprice') {
@@ -890,6 +897,7 @@ export async function parseExcelProductList(buffer: ArrayBuffer | Uint8Array, fi
       const rawTypeGroupVal = colTypeGroup >= 0 ? row[colTypeGroup] : '';
       const rawOriginVal = colOrigin >= 0 ? row[colOrigin] : '';
       const rawStatusVal = colStatus >= 0 ? row[colStatus] : '';
+      const rawFinishVal = colFinish >= 0 ? row[colFinish] : '';
 
       // Normalize SKU (handle numbers like 38732000 or floats like 38732000.0)
       let sku = '';
@@ -914,18 +922,21 @@ export async function parseExcelProductList(buffer: ArrayBuffer | Uint8Array, fi
       const fallbackGroup = brand === 'Astral' ? 'Astral Bathware' : brand === 'American Standard' ? 'American Standard' : 'GROHE Collection';
 
       const rawOrigin = (colOrigin >= 0 && rawOriginVal && String(rawOriginVal).trim()) ? String(rawOriginVal).trim() : undefined;
+      const rawFinish = (colFinish >= 0 && rawFinishVal && String(rawFinishVal).trim()) ? String(rawFinishVal).trim() : undefined;
+      const resolvedGroup = (colGroup >= 0 && String(rawGroupVal || '').trim()) ? String(rawGroupVal).trim() : fallbackGroup;
 
       const rawProduct: GroheProduct = {
         skuCode: sku,
         brand: brand,
         description: desc,
-        designGroup: (colGroup >= 0 && String(rawGroupVal || '').trim()) ? String(rawGroupVal).trim() : fallbackGroup,
+        designGroup: resolvedGroup,
         priceSegment: formattedSegment,
         mrp: mrp,
         dp: dp,
         status: String(rawStatusVal || '').toLowerCase().includes('pruned') ? 'Pruned' : 'Active',
         countryOfOrigin: rawOrigin,
-        productType: String(rawTypeVal || '').trim() || 'Sanitaryware',
+        finish: rawFinish,
+        productType: String(rawTypeVal || '').trim() || (brand === 'Astral' && resolvedGroup !== fallbackGroup ? resolvedGroup : 'Sanitaryware'),
         productTypeGroup: String(rawTypeGroupVal || rawTypeVal || '').trim() || 'Sanitaryware'
       };
 
