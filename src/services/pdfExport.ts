@@ -1,9 +1,9 @@
-import jsPDF from 'jspdf';
+import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { Quotation, ShowroomInfo, PdfExportOptions, QuoteSection } from '../types';
+import { Quotation, ShowroomInfo, PdfExportOptions, QuoteSection, QuoteItem } from '../types';
 import { normalizeQuote, calculateSectionTotals, calculateQuoteTotals, getAllQuoteItems } from '../utils/quoteUtils';
 import { getCachedSkuPhoto, fetchSkuPhoto } from './productPhotoService';
-import { TEMPLATE_LOGOS, getActiveTemplateLogos } from './templateLogos';
+import { getActiveTemplateLogos } from './templateLogos';
 
 /**
  * Roman numerals helper for bathroom options (Bathroom option -I, -II, -III...)
@@ -22,8 +22,11 @@ export function getBathroomOptionLabel(idx: number, customName?: string): string
   const roman = ROMAN_NUMERALS[idx] || `${idx + 1}`;
   const cleaned = cleanSectionName(customName);
   const defaultGeneric = `Bathroom ${idx + 1}`;
-  const isGeneric = !cleaned || cleaned.toLowerCase() === defaultGeneric.toLowerCase() || cleaned.toLowerCase() === `bathroom option -${roman.toLowerCase()}`;
-  
+  const isGeneric =
+    !cleaned ||
+    cleaned.toLowerCase() === defaultGeneric.toLowerCase() ||
+    cleaned.toLowerCase() === `bathroom option -${roman.toLowerCase()}`;
+
   if (isGeneric) {
     return `Bathroom option -${roman}`;
   }
@@ -53,7 +56,6 @@ export async function preloadQuoteImages(quote: Quotation): Promise<Map<string, 
   const imageMap = new Map<string, string>();
   const items = getAllQuoteItems(quote);
 
-  // If running in browser environment, safely convert image URLs to base64 DataURLs
   if (typeof window === 'undefined' || typeof Image === 'undefined') {
     return imageMap;
   }
@@ -77,11 +79,16 @@ export async function preloadQuoteImages(quote: Quotation): Promise<Map<string, 
         img.crossOrigin = 'Anonymous';
         img.onload = () => {
           try {
+            const natW = img.naturalWidth || 200;
+            const natH = img.naturalHeight || 200;
+            const scale = Math.min(240 / natW, 240 / natH, 1);
             const canvas = document.createElement('canvas');
-            canvas.width = Math.min(img.naturalWidth || 200, 240);
-            canvas.height = Math.min(img.naturalHeight || 200, 240);
+            canvas.width = Math.max(1, Math.round(natW * scale));
+            canvas.height = Math.max(1, Math.round(natH * scale));
             const ctx = canvas.getContext('2d');
             if (ctx) {
+              ctx.fillStyle = '#FFFFFF';
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
               ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
               resolve(canvas.toDataURL('image/jpeg', 0.85));
               return;
@@ -108,73 +115,68 @@ export async function preloadQuoteImages(quote: Quotation): Promise<Map<string, 
 }
 
 /**
- * Draws the master template header on a page:
- * - Customer info block on left (Quotation for, Address, Contact Name, Contact Details)
- * - Logo 2 (KP Studio) & Logo 1 (GROHE) side-by-side at top right
- * - Subheader bar: Bathroom option -I (or -II, etc.) on left, DATE: DD/MM/YYYY on right
+ * Converts a non-negative integer into Indian English currency words (Lakhs / Crores).
  */
-function drawMasterHeader(
+function numberToIndianRupeesWords(amount: number): string {
+  const num = Math.max(0, Math.round(amount));
+  if (num === 0) return 'Zero Rupees Only';
+
+  const ones = [
+    '', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
+    'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen',
+    'Seventeen', 'Eighteen', 'Nineteen'
+  ];
+  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+
+  const twoDigits = (n: number): string => {
+    if (n === 0) return '';
+    if (n < 20) return ones[n];
+    const t = Math.floor(n / 10);
+    const o = n % 10;
+    return o ? `${tens[t]} ${ones[o]}` : tens[t];
+  };
+
+  const threeDigits = (n: number): string => {
+    const h = Math.floor(n / 100);
+    const rem = n % 100;
+    const parts: string[] = [];
+    if (h > 0) parts.push(`${ones[h]} Hundred`);
+    if (rem > 0) parts.push(twoDigits(rem));
+    return parts.join(' ');
+  };
+
+  const parts: string[] = [];
+  const crore = Math.floor(num / 10000000);
+  const lakh = Math.floor((num % 10000000) / 100000);
+  const thousand = Math.floor((num % 100000) / 1000);
+  const rest = num % 1000;
+
+  if (crore > 0) parts.push(`${twoDigits(crore) || threeDigits(crore)} Crore`);
+  if (lakh > 0) parts.push(`${twoDigits(lakh)} Lakh`);
+  if (thousand > 0) parts.push(`${twoDigits(thousand)} Thousand`);
+  if (rest > 0) parts.push(threeDigits(rest));
+
+  return `${parts.join(' ')} Rupees Only`;
+}
+
+/**
+ * Draws the centered showroom masthead across the top of every page (25mm tall).
+ */
+function drawShowroomMasthead(
   doc: any,
-  quote: Quotation,
   showroom: ShowroomInfo,
-  sectionIndex: number,
-  sectionName?: string,
-  isContinuation: boolean = false,
-  includeLogos: boolean = true
+  pageWidth: number,
+  margin: number,
+  includeLogos: boolean
 ): void {
-  const margin = 12; // 12mm
-  const rightMargin = 285; // 297 - 12mm
+  const centerX = pageWidth / 2;
+  const rightMargin = pageWidth - margin;
 
-  // 1. Customer Details Block (Left)
-  doc.setTextColor(15, 23, 42); // #0F172A slate-900
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
-  doc.text('Quotation for:', margin, 12);
-  
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.setTextColor(2, 44, 88); // deep navy
-  doc.text(quote.customer.name || 'Valued Client', margin + 26, 12);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
-  doc.setTextColor(51, 65, 85); // slate-700
-  doc.text('Address:', margin, 17.5);
-  
-  doc.setFont('helvetica', 'normal');
-  const custAddress = [
-    quote.customer.projectAddress || '',
-    quote.customer.city || showroom.city || 'Surat, Gujarat'
-  ].filter(Boolean).join(', ');
-  doc.text(custAddress, margin + 26, 17.5, { maxWidth: 145 });
-
-  doc.setFont('helvetica', 'bold');
-  doc.text('Contact Name:', margin, 23);
-  doc.setFont('helvetica', 'normal');
-  const contactName = quote.customer.architectName || quote.salesExecutive || 'Showroom Executive';
-  doc.text(contactName, margin + 26, 23);
-
-  doc.setFont('helvetica', 'bold');
-  doc.text('Contact Details:', margin + 85, 23);
-  doc.setFont('helvetica', 'normal');
-  const contactPhone = quote.customer.phone || showroom.phone || '+91 98251 12345';
-  doc.text(contactPhone, margin + 110, 23);
-
-  // Quote reference / validity subtle line
-  doc.setFontSize(7.5);
-  doc.setTextColor(100, 116, 139);
-  const quoteRef = `Ref: ${quote.quoteNumber} (v${quote.version || 1}) | Validity: ${quote.validityDays || 15} Days | Sales Exec: ${quote.salesExecutive || 'Showroom Team'}`;
-  doc.text(quoteRef, margin, 28.5);
-
-  // 2. Top-Right Logos: Logo 2 (KP Studio) & Logo 1 (GROHE) side-by-side (Exact original aspect ratios)
   if (includeLogos) {
     const logos = getActiveTemplateLogos(showroom);
     try {
       if (logos.headerCompany) {
-        // Logo 2 (KP Studio, 300x260 => aspect ratio 1.1538)
-        const h = 24;
-        const w = 27.7;
-        doc.addImage(logos.headerCompany, 'PNG', 196, 6, w, h);
+        doc.addImage(logos.headerCompany, 'PNG', margin, 5.5, 12.7, 11);
       }
     } catch (err) {
       console.warn('Could not add header company logo:', err);
@@ -182,122 +184,143 @@ function drawMasterHeader(
 
     try {
       if (logos.headerGrohe) {
-        // Logo 1 (GROHE, 400x200 => aspect ratio 2.0)
-        const h = 24;
-        const w = 48;
-        doc.addImage(logos.headerGrohe, 'PNG', 233, 6, w, h);
+        doc.addImage(logos.headerGrohe, 'PNG', rightMargin - 18, 6.5, 18, 9);
       }
     } catch (err) {
       console.warn('Could not add header Grohe logo:', err);
     }
   }
 
-  // 3. Sub-header bar: "Bathroom option -I" on left, "DATE:" on right
-  doc.setDrawColor(203, 213, 225); // slate-300
-  doc.setLineWidth(0.3);
-  doc.line(margin, 34, rightMargin, 34);
-
-  const baseOptionLabel = getBathroomOptionLabel(sectionIndex, sectionName);
-  const optionLabel = isContinuation ? `${baseOptionLabel} (Contd.)` : baseOptionLabel;
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10.5);
-  doc.setTextColor(15, 23, 42); // slate-900
-  doc.text(optionLabel, margin, 39.5);
+  doc.setFontSize(14);
+  doc.setTextColor(15, 23, 42);
+  doc.text((showroom.name || 'KP STUDIO').toUpperCase(), centerX, 11.2, { align: 'center' });
 
-  const dateFormatted = formatQuoteDate(quote.createdAt);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
+  const addrLine = [showroom.address?.trim(), showroom.city?.trim()].filter(Boolean).join(', ');
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.2);
   doc.setTextColor(51, 65, 85);
-  doc.text(`DATE: ${dateFormatted}`, rightMargin, 39.5, { align: 'right' });
+  doc.text(addrLine || 'Surat, Gujarat', centerX, 16, {
+    align: 'center',
+    maxWidth: pageWidth - margin * 2 - 48
+  });
 
-  doc.line(margin, 41.5, rightMargin, 41.5);
+  const infoParts = [
+    showroom.email ? `Email: ${showroom.email}` : '',
+    showroom.gstin ? `GSTIN: ${showroom.gstin}` : '',
+    showroom.phone ? `Mob: ${showroom.phone}` : ''
+  ].filter(Boolean);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text(infoParts.join('    |    '), centerX, 21.5, { align: 'center' });
+
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.35);
+  doc.line(margin, 24.5, rightMargin, 24.5);
 }
 
 /**
- * Draws the master template footer on a page:
- * - Hairline separator line
- * - Row of 4 partner/brand logo images:
- *   1. Logo 3 (LIXIL / American Standard / GROHE / INAX)
- *   2. Logo 4 (QUTONE)
- *   3. Logo 5 (CARYSIL)
- *   4. Logo 6 (KP STUDIO Address Block)
+ * Draws the Page 1 QUOTATION title and two-column client/metadata block (y = 25..55mm).
  */
-function drawMasterFooter(
-  doc: any, 
-  pageNumber?: number, 
-  totalPages?: number, 
-  showroom?: ShowroomInfo,
-  includeLogos: boolean = true
+function drawPage1QuoteMetadata(
+  doc: any,
+  quote: Quotation,
+  showroom: ShowroomInfo,
+  pageWidth: number,
+  margin: number
 ): void {
-  const margin = 12;
-  const rightMargin = 285;
-  const footerLineY = 181;
+  const centerX = pageWidth / 2;
+  const rightColX = pageWidth / 2 + 8;
 
-  // Hairline separator
-  doc.setDrawColor(226, 232, 240); // slate-200
-  doc.setLineWidth(0.3);
-  doc.line(margin, footerLineY, rightMargin, footerLineY);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12);
+  doc.setTextColor(15, 23, 42);
+  doc.text('QUOTATION', centerX, 29.5, { align: 'center' });
 
-  if (includeLogos) {
-    const logos = getActiveTemplateLogos(showroom);
+  // Left: PROPOSED TO
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text('PROPOSED TO', margin, 34);
 
-    // 1. Logo 3: LIXIL group brands (500x180 => aspect ratio 2.778)
-    try {
-      if (logos.footerLixil) {
-        doc.addImage(logos.footerLixil, 'PNG', 12, 184, 41.7, 15);
-      }
-    } catch (e) {
-      console.warn('Footer Lixil logo draw notice:', e);
-    }
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(quote.customer.name || 'Valued Client', margin, 38.2);
 
-    // 2. Logo 4: QUTONE (420x120 => aspect ratio 3.5)
-    try {
-      if (logos.footerQutone) {
-        doc.addImage(logos.footerQutone, 'PNG', 64, 185, 45.5, 13);
-      }
-    } catch (e) {
-      console.warn('Footer Qutone logo draw notice:', e);
-    }
+  const custAddress = [
+    quote.customer.projectAddress?.trim(),
+    quote.customer.city?.trim() || showroom.city?.trim() || 'Surat, Gujarat'
+  ].filter(Boolean).join(', ');
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text(custAddress, margin, 42, { maxWidth: pageWidth / 2 - margin - 2 });
 
-    // 3. Logo 5: CARYSIL (360x120 => aspect ratio 3.0)
-    try {
-      if (logos.footerCarysil) {
-        doc.addImage(logos.footerCarysil, 'PNG', 120, 185, 39, 13);
-      }
-    } catch (e) {
-      console.warn('Footer Carysil logo draw notice:', e);
-    }
+  doc.setFont('helvetica', 'bold');
+  doc.text('Mobile:', margin, 47.5);
+  doc.setFont('helvetica', 'normal');
+  doc.text(quote.customer.phone || '-', margin + 14, 47.5);
 
-    // 4. Logo 6: KP STUDIO address block (520x130 => aspect ratio 4.0)
-    try {
-      if (logos.footerAddress) {
-        doc.addImage(logos.footerAddress, 'PNG', 213, 183.5, 72, 18);
-      }
-    } catch (e) {
-      console.warn('Footer Address logo draw notice:', e);
-    }
-  }
+  doc.setFont('helvetica', 'bold');
+  doc.text('Architect / Ref:', margin, 51.3);
+  doc.setFont('helvetica', 'normal');
+  doc.text(quote.customer.architectName || '-', margin + 23, 51.3);
 
-  // Page numbering in subtle text
-  if (pageNumber && totalPages) {
+  // Right: Quotation Metadata
+  const metaRows: Array<[string, string]> = [
+    ['Quotation No:', quote.quoteNumber],
+    ['Date:', formatQuoteDate(quote.createdAt)],
+    ['Sales Person:', quote.salesExecutive || 'KP Studio Team'],
+    ['Version / Valid:', `v${quote.version || 1}  |  ${quote.validityDays || 15} Days`],
+    ['Tax Mode:', quote.taxType === 'inclusive' ? 'Inclusive (18% GST)' : quote.taxType === 'exclusive' ? '18% GST Extra' : 'No Tax']
+  ];
+
+  let metaY = 34;
+  metaRows.forEach(([label, val]) => {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text(label, rightColX, metaY);
+
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.5);
-    doc.setTextColor(148, 163, 184);
-    doc.text(`Page ${pageNumber} of ${totalPages}`, rightMargin, 205.5, { align: 'right' });
-  }
+    doc.setTextColor(15, 23, 42);
+    doc.text(val, rightColX + 24, metaY, { maxWidth: pageWidth - margin - (rightColX + 24) });
+    metaY += 4.3;
+  });
 }
 
 /**
- * Builds the PDF document following the real GROHE master template layout:
- * - A4 Landscape matching 9-column Excel Selection Sheet
- * - 2 Header logos (KP Studio & GROHE) side-by-side
- * - Customer Details & Date
- * - "Bathroom option -I", "-II", etc. per section with own subtotal
- * - Columns: S/R | SKU CODE | IMAGE | DESCRIPTION | MRP | QTY | TOTAL | DIS% | OFFER PRICE
- * - Product photo in IMAGE column
- * - TOTAL row at the bottom of each bathroom section
- * - 4 Footer partner logos (LIXIL, QUTONE, CARYSIL, KP STUDIO Address)
- * - Grand Total summary across all bathroom options at document end
+ * Draws compact page footer with jurisdiction & page numbers on every page.
+ */
+function drawPageFooter(
+  doc: any,
+  pageNumber: number,
+  totalPages: number,
+  showroom: ShowroomInfo,
+  pageWidth: number,
+  pageHeight: number,
+  margin: number
+): void {
+  const rightMargin = pageWidth - margin;
+  const footerY = pageHeight - 6;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.8);
+  doc.setTextColor(100, 116, 139);
+  doc.text(`Subject to ${(showroom.city || 'Surat').split(',')[0].trim()} jurisdiction`, margin, footerY);
+  doc.text(`Page ${pageNumber} of ${totalPages}`, rightMargin, footerY, { align: 'right' });
+}
+
+/**
+ * Builds an executive-grade, compact A4 Portrait Quotation PDF (13-15 SKUs per page):
+ * - Centered Showroom masthead (Logo, Name, Address, Email, GSTIN, Phone)
+ * - Clean Customer & Quote metadata block on Page 1 only (maximizing table space on pages 2+)
+ * - Continuous single flowing table across all Bathroom sections (no wasted page breaks)
+ * - Compact ~13.5mm rows with proportional SKU thumbnails
+ * - Section subtotals inline, plus Grand Total, Amount in Words, Terms, Partner Logos, and Signatory at document end
  */
 export async function generateMasterTemplatePdf(
   rawQuote: Quotation,
@@ -308,8 +331,9 @@ export async function generateMasterTemplatePdf(
   const opts: PdfExportOptions = {
     showMrpColumn: true,
     showDiscountColumn: true,
-    showTotalMrpColumn: true,
+    showTotalMrpColumn: false,
     showQuantityColumn: true,
+    showUnitOfferColumn: true,
     showOfferPriceColumn: true,
     showPriceSegmentColumn: true,
     showSerialNumberColumn: true,
@@ -317,6 +341,7 @@ export async function generateMasterTemplatePdf(
     showImageColumn: true,
     includeCompanyHeaderFooter: true,
     includeGrandTotalRow: true,
+    orientation: 'portrait',
     ...(options || {})
   };
 
@@ -338,25 +363,25 @@ export async function generateMasterTemplatePdf(
         }
       : normalizedQuote;
 
+  const isLandscape = opts.orientation === 'landscape';
   const showImageCol = opts.showImageColumn !== false;
   const showOfferCol = opts.showOfferPriceColumn !== false;
+  const showUnitOfferCol = opts.showUnitOfferColumn !== false && showOfferCol;
   const showSeriesCol = opts.showPriceSegmentColumn !== false;
   const includeLogos = opts.includeCompanyHeaderFooter !== false;
   const loadedImages = showImageCol ? await preloadQuoteImages(quote) : new Map<string, string>();
 
   const doc = new jsPDF({
-    orientation: 'landscape',
+    orientation: isLandscape ? 'landscape' : 'portrait',
     unit: 'mm',
     format: 'a4'
   });
 
-  const pageWidth = 297; // A4 landscape width
-  const pageHeight = 210; // A4 landscape height
-  const margin = 12;
-  const rightMargin = 285;
-  const printableWidth = 273; // 297 - 24
+  const pageWidth = isLandscape ? 297 : 210;
+  const pageHeight = isLandscape ? 210 : 297;
+  const margin = 9;
+  const printableWidth = pageWidth - margin * 2; // 192mm in Portrait, 279mm in Landscape
 
-  // Filter sections with items (and keep section 1 if nothing filtered out on empty quote)
   const validSections = quote.sections.filter(
     s => (s.items && s.items.length > 0) || (selectedSegments.length === 0 && quote.sections.length === 1)
   );
@@ -365,9 +390,8 @@ export async function generateMasterTemplatePdf(
   }
   const sectionsToRender = validSections.length > 0 ? validSections : quote.sections;
 
-  // Build active columns dynamically based on user options while preserving full 273mm table width
   interface PdfColumnDef {
-    key: 'sr' | 'sku' | 'image' | 'desc' | 'seg' | 'mrp' | 'qty' | 'totalMrp' | 'disc' | 'offer';
+    key: 'sr' | 'sku' | 'image' | 'desc' | 'seg' | 'qty' | 'mrp' | 'totalMrp' | 'disc' | 'unitOffer' | 'offer';
     header: string;
     width: number;
     halign: 'left' | 'center' | 'right';
@@ -376,37 +400,40 @@ export async function generateMasterTemplatePdf(
 
   const activeCols: PdfColumnDef[] = [];
   if (opts.showSerialNumberColumn !== false) {
-    activeCols.push({ key: 'sr', header: 'S/R', width: 10, halign: 'center', fontStyle: 'bold' });
+    activeCols.push({ key: 'sr', header: 'SR\nNO.', width: 8.5, halign: 'center', fontStyle: 'bold' });
   }
   if (opts.showSkuCodeColumn !== false) {
-    activeCols.push({ key: 'sku', header: 'SKU CODE', width: 26, halign: 'center', fontStyle: 'bold' });
+    activeCols.push({ key: 'sku', header: 'ART NO.', width: 20.5, halign: 'center', fontStyle: 'bold' });
   }
   if (showImageCol) {
-    activeCols.push({ key: 'image', header: 'IMAGE', width: 28, halign: 'center' });
+    activeCols.push({ key: 'image', header: 'IMAGE', width: 15.5, halign: 'center' });
   }
-  const descCol: PdfColumnDef = { key: 'desc', header: 'DESCRIPTION', width: 0, halign: 'left' };
+  const descCol: PdfColumnDef = { key: 'desc', header: 'ITEM DESCRIPTION', width: 0, halign: 'left' };
   activeCols.push(descCol);
   if (showSeriesCol) {
-    activeCols.push({ key: 'seg', header: 'SERIES', width: 14, halign: 'center', fontStyle: 'bold' });
-  }
-  if (opts.showMrpColumn !== false) {
-    activeCols.push({ key: 'mrp', header: 'MRP', width: 22, halign: 'right' });
+    activeCols.push({ key: 'seg', header: 'SERIES', width: 13, halign: 'center', fontStyle: 'bold' });
   }
   if (opts.showQuantityColumn !== false) {
-    activeCols.push({ key: 'qty', header: 'QTY', width: 12, halign: 'center', fontStyle: 'bold' });
+    activeCols.push({ key: 'qty', header: 'QTY', width: 11, halign: 'center' });
   }
-  if (opts.showTotalMrpColumn !== false) {
-    activeCols.push({ key: 'totalMrp', header: 'TOTAL', width: 24, halign: 'right' });
+  if (opts.showMrpColumn !== false) {
+    activeCols.push({ key: 'mrp', header: 'MRP', width: 16.5, halign: 'right' });
+  }
+  if (opts.showTotalMrpColumn === true) {
+    activeCols.push({ key: 'totalMrp', header: 'TOTAL\nMRP', width: 17, halign: 'right' });
   }
   if (opts.showDiscountColumn !== false) {
-    activeCols.push({ key: 'disc', header: 'DIS%', width: 16, halign: 'center' });
+    activeCols.push({ key: 'disc', header: 'DISC', width: 10.5, halign: 'center' });
+  }
+  if (showUnitOfferCol) {
+    activeCols.push({ key: 'unitOffer', header: 'DISC.\nRATE', width: 18, halign: 'right' });
   }
   if (showOfferCol) {
-    activeCols.push({ key: 'offer', header: 'OFFER PRICE', width: 38, halign: 'right', fontStyle: 'bold' });
+    activeCols.push({ key: 'offer', header: 'AMOUNT', width: 19.5, halign: 'right', fontStyle: 'bold' });
   }
 
   const fixedWidth = activeCols.reduce((sum, c) => sum + c.width, 0);
-  descCol.width = Math.max(45, printableWidth - fixedWidth);
+  descCol.width = Math.max(40, printableWidth - fixedWidth);
 
   const headRow = activeCols.map(c => c.header);
   const imageColIdx = activeCols.findIndex(c => c.key === 'image');
@@ -420,304 +447,403 @@ export async function generateMasterTemplatePdf(
     };
   });
 
-  // Render Each Bathroom Section on its own page
-  sectionsToRender.forEach((section, sIdx) => {
-    if (sIdx > 0) {
-      doc.addPage();
-    }
+  // Build ONE continuous table across all bathroom sections so items flow tightly (13-15 SKUs/page)
+  const tableBody: any[] = [];
+  const rowItemMap = new Map<number, QuoteItem>();
+  let runningSerial = 1;
 
-    // Calculate Section Subtotals
+  sectionsToRender.forEach((section, sIdx) => {
+    const secLabel = cleanSectionName(section.name) || getBathroomOptionLabel(sIdx, section.name);
     const secTotals = calculateSectionTotals(section, quote.defaultDiscountPercent);
 
-    // Build Table Body dynamically from activeCols
-    const tableBody = (section.items || []).map((item, itemIdx) => {
-      const sr = `${itemIdx + 1}`;
-      const sku = item.product.skuCode;
-      const desc = item.product.description || 'GROHE Fitting';
-      const seg = item.product.priceSegment || '-';
-      const mrpVal = item.product.mrp || 0;
-      const qty = item.quantity || 1;
-      const totalMrp = mrpVal * qty;
-      const disc = item.customDiscountPercent !== undefined ? item.customDiscountPercent : quote.defaultDiscountPercent;
-      const unitOffer = item.unitPriceOverride !== undefined ? item.unitPriceOverride : Math.round(mrpVal * (1 - disc / 100));
-      const lineOffer = unitOffer * qty;
-
-      return activeCols.map((col) => {
-        switch (col.key) {
-          case 'sr': return sr;
-          case 'sku': return sku;
-          case 'image': return ''; // Handled in didDrawCell
-          case 'desc': return desc;
-          case 'seg': return seg;
-          case 'mrp': return mrpVal > 0 ? mrpVal.toLocaleString('en-IN') : '-';
-          case 'qty': return `${qty}`;
-          case 'totalMrp': return totalMrp > 0 ? totalMrp.toLocaleString('en-IN') : '-';
-          case 'disc': return `${disc}%`;
-          case 'offer': return lineOffer.toLocaleString('en-IN');
+    // 1. Section Header Banner Row inside continuous table
+    tableBody.push([
+      {
+        content: secLabel.toUpperCase(),
+        colSpan: activeCols.length,
+        styles: {
+          halign: 'center' as const,
+          fontStyle: 'bold' as const,
+          fontSize: 8.2,
+          fillColor: [241, 245, 249] as [number, number, number],
+          textColor: [15, 23, 42] as [number, number, number],
+          cellPadding: { top: 1.5, bottom: 1.5, left: 2, right: 2 },
+          minCellHeight: 6
         }
-      });
-    });
+      }
+    ]);
 
-    if (tableBody.length === 0) {
+    const items = section.items || [];
+    if (items.length === 0) {
       tableBody.push(
         activeCols.map((col) => {
-          if (col.key === 'sr') return '1';
-          if (col.key === 'desc') return 'No products specified in this bathroom option yet';
+          if (col.key === 'sr') return `${runningSerial++}`;
+          if (col.key === 'desc') return 'No products specified in this bathroom section yet';
           if (col.key === 'qty' || col.key === 'offer') return '0';
           if (col.key === 'image') return '';
           return '-';
         })
       );
+    } else {
+      items.forEach((item) => {
+        const sr = `${runningSerial++}`;
+        const sku = item.product.skuCode;
+        const finishSuffix =
+          item.product.finish &&
+          !item.product.description?.toLowerCase().includes(item.product.finish.toLowerCase())
+            ? ` (${item.product.finish})`
+            : '';
+        const desc = `${item.product.description || 'GROHE Fitting'}${finishSuffix}`;
+        const seg = item.product.priceSegment || '-';
+        const mrpVal = item.product.mrp || 0;
+        const qty = item.quantity || 1;
+        const totalMrp = mrpVal * qty;
+        const disc =
+          item.customDiscountPercent !== undefined ? item.customDiscountPercent : quote.defaultDiscountPercent;
+        const unitOffer =
+          item.unitPriceOverride !== undefined ? item.unitPriceOverride : Math.round(mrpVal * (1 - disc / 100));
+        const lineOffer = unitOffer * qty;
+
+        rowItemMap.set(tableBody.length, item);
+        tableBody.push(
+          activeCols.map((col) => {
+            switch (col.key) {
+              case 'sr': return sr;
+              case 'sku': return sku;
+              case 'image': return ''; // Rendered proportionally inside didDrawCell
+              case 'desc': return desc;
+              case 'seg': return seg;
+              case 'qty': return `${qty} PCS`;
+              case 'mrp': return mrpVal > 0 ? mrpVal.toLocaleString('en-IN') : '-';
+              case 'totalMrp': return totalMrp > 0 ? totalMrp.toLocaleString('en-IN') : '-';
+              case 'disc': return `${disc}%`;
+              case 'unitOffer': return unitOffer > 0 ? unitOffer.toLocaleString('en-IN') : '-';
+              case 'offer': return lineOffer.toLocaleString('en-IN');
+            }
+          })
+        );
+      });
     }
 
-    const footRows = showOfferCol
-      ? [
-          activeCols.length > 1
-            ? [
-                {
-                  content: 'TOTAL',
-                  colSpan: activeCols.length - 1,
-                  styles: {
-                    halign: 'right' as const,
-                    fontStyle: 'bold' as const,
-                    fontSize: 8.5,
-                    fillColor: [248, 250, 252] as [number, number, number],
-                    textColor: [15, 23, 42] as [number, number, number],
-                    cellPadding: 2
-                  }
-                },
-                {
-                  content: `Rs. ${Math.round(secTotals.totalOffer).toLocaleString('en-IN')}`,
-                  styles: {
-                    halign: 'right' as const,
-                    fontStyle: 'bold' as const,
-                    fontSize: 9,
-                    fillColor: [248, 250, 252] as [number, number, number],
-                    textColor: [15, 23, 42] as [number, number, number],
-                    cellPadding: 2
-                  }
-                }
-              ]
-            : [
-                {
-                  content: `TOTAL: Rs. ${Math.round(secTotals.totalOffer).toLocaleString('en-IN')}`,
-                  styles: {
-                    halign: 'right' as const,
-                    fontStyle: 'bold' as const,
-                    fontSize: 9,
-                    fillColor: [248, 250, 252] as [number, number, number],
-                    textColor: [15, 23, 42] as [number, number, number],
-                    cellPadding: 2
-                  }
-                }
-              ]
-        ]
-      : undefined;
-
-    // AutoTable for Bathroom Section
-    autoTable(doc, {
-      startY: 43.5,
-      margin: { top: 43.5, left: margin, right: margin, bottom: 30 },
-      head: [headRow],
-      body: tableBody,
-      ...(footRows ? { foot: footRows } : {}),
-      theme: 'grid',
-      styles: {
-        lineColor: [203, 213, 225], // slate-300 clean grid borders
-        lineWidth: 0.2,
-        overflow: 'linebreak'
-      },
-      headStyles: {
-        fillColor: [11, 33, 63], // Deep Navy Blue GROHE theme #0B213F
-        textColor: [255, 255, 255],
-        fontStyle: 'bold',
-        fontSize: 7.5,
-        halign: 'center',
-        cellPadding: 2
-      },
-      bodyStyles: {
-        fontSize: 7.2,
-        textColor: [30, 41, 59],
-        cellPadding: 1.8,
-        minCellHeight: showImageCol ? 23.5 : 7,
-        valign: 'middle'
-      },
-      columnStyles,
-      didDrawPage: (data) => {
-        // Repeat Header on EVERY page of this section (including continuation pages)
-        const isContinuation = data.pageNumber > 1;
-        drawMasterHeader(doc, quote, showroom, sIdx, section.name, isContinuation, includeLogos);
-      },
-      didDrawCell: (data) => {
-        if (data.section !== 'body') return;
-        const item = section.items?.[data.row.index];
-        if (!item) return;
-
-        // Custom render Image column (actual photo enlarged roughly double or neutral placeholder)
-        if (showImageCol && imageColIdx >= 0 && data.column.index === imageColIdx) {
-          const sku = item.product.skuCode;
-          const imgData = loadedImages.get(sku);
-          if (imgData) {
-            try {
-              const imgDimension = 21.5; // mm (doubled size for crisp display)
-              const x = data.cell.x + (data.cell.width - imgDimension) / 2;
-              const y = data.cell.y + (data.cell.height - imgDimension) / 2;
-              doc.addImage(imgData, 'JPEG', x, y, imgDimension, imgDimension);
-            } catch (err) {
-              console.warn('PDF addImage error:', err);
+    // 2. Inline Section Subtotal Row
+    if (showOfferCol) {
+      if (activeCols.length > 1) {
+        tableBody.push([
+          {
+            content: `${secLabel} Total Amount`,
+            colSpan: activeCols.length - 1,
+            styles: {
+              halign: 'right' as const,
+              fontStyle: 'bold' as const,
+              fontSize: 7.5,
+              fillColor: [248, 250, 252] as [number, number, number],
+              textColor: [15, 23, 42] as [number, number, number],
+              cellPadding: { top: 1.5, bottom: 1.5, left: 2, right: 2 },
+              minCellHeight: 5.8
             }
-          } else {
-            // Draw clean subtle camera/placeholder box
-            const pWidth = 19;
-            const pHeight = 19;
-            const pX = data.cell.x + (data.cell.width - pWidth) / 2;
-            const pY = data.cell.y + (data.cell.height - pHeight) / 2;
-            doc.setFillColor(241, 245, 249);
-            doc.setDrawColor(226, 232, 240);
-            doc.rect(pX, pY, pWidth, pHeight, 'FD');
-            doc.setFontSize(6);
-            doc.setTextColor(148, 163, 184);
-            doc.text('PHOTO', pX + pWidth / 2, pY + pHeight / 2 + 2, { align: 'center' });
+          },
+          {
+            content: Math.round(secTotals.totalOffer).toLocaleString('en-IN'),
+            styles: {
+              halign: 'right' as const,
+              fontStyle: 'bold' as const,
+              fontSize: 7.8,
+              fillColor: [248, 250, 252] as [number, number, number],
+              textColor: [15, 23, 42] as [number, number, number],
+              cellPadding: { top: 1.5, bottom: 1.5, left: 2, right: 2 },
+              minCellHeight: 5.8
+            }
           }
-        }
+        ]);
+      } else {
+        tableBody.push([
+          {
+            content: `${secLabel} Total: Rs. ${Math.round(secTotals.totalOffer).toLocaleString('en-IN')}`,
+            styles: {
+              halign: 'right' as const,
+              fontStyle: 'bold' as const,
+              fontSize: 7.8,
+              fillColor: [248, 250, 252] as [number, number, number],
+              textColor: [15, 23, 42] as [number, number, number],
+              cellPadding: { top: 1.5, bottom: 1.5, left: 2, right: 2 },
+              minCellHeight: 5.8
+            }
+          }
+        ]);
       }
-    });
+    }
   });
 
-  // Calculate Overall Grand Totals
-  const grandTotals = calculateQuoteTotals(quote);
+  // Render Page 1 masthead + metadata immediately, and masthead on continuation pages inside didDrawPage
+  drawShowroomMasthead(doc, showroom, pageWidth, margin, includeLogos);
+  drawPage1QuoteMetadata(doc, quote, showroom, pageWidth, margin);
 
-  // If there are multiple bathroom sections (2+) and prices are shown, render Grand Total Summary
-  if (sectionsToRender.length > 1 && opts.includeGrandTotalRow !== false && showOfferCol) {
-    // Check if space remains on the last page before footer (need ~45mm)
-    // @ts-ignore
-    const lastFinalY = doc.lastAutoTable?.finalY || 100;
-    
-    if (lastFinalY + 45 > 180) {
-      doc.addPage();
-      // Draw header on summary page too
-      drawMasterHeader(doc, quote, showroom, sectionsToRender.length, 'Summary', false, includeLogos);
-      renderGrandTotalBlock(doc, quote, showroom, grandTotals, sectionsToRender, 45);
-    } else {
-      renderGrandTotalBlock(doc, quote, showroom, grandTotals, sectionsToRender, lastFinalY + 6);
+  const runAutoTable: any = typeof autoTable === 'function' ? autoTable : (autoTable as any).default;
+
+  runAutoTable(doc, {
+    startY: 56,
+    margin: { top: 27, left: margin, right: margin, bottom: 11 },
+    head: [headRow],
+    body: tableBody,
+    theme: 'grid',
+    rowPageBreak: 'avoid',
+    styles: {
+      lineColor: [100, 116, 139],
+      lineWidth: 0.2,
+      overflow: 'linebreak'
+    },
+    headStyles: {
+      fillColor: [248, 250, 252],
+      textColor: [15, 23, 42],
+      fontStyle: 'bold',
+      fontSize: 6.8,
+      halign: 'center',
+      valign: 'middle',
+      cellPadding: { top: 1.4, bottom: 1.4, left: 0.8, right: 0.8 },
+      lineColor: [71, 85, 105],
+      lineWidth: 0.25
+    },
+    bodyStyles: {
+      fontSize: 7.1,
+      textColor: [15, 23, 42],
+      cellPadding: { top: 1.1, right: 1.3, bottom: 1.1, left: 1.3 },
+      minCellHeight: showImageCol ? 13.5 : 6.2,
+      valign: 'middle'
+    },
+    columnStyles,
+    didDrawPage: (data: any) => {
+      if (data.pageNumber > 1) {
+        drawShowroomMasthead(doc, showroom, pageWidth, margin, includeLogos);
+      }
+    },
+    didDrawCell: (data: any) => {
+      if (data.section !== 'body') return;
+      const item = rowItemMap.get(data.row.index);
+      if (!item) return;
+
+      if (showImageCol && imageColIdx >= 0 && data.column.index === imageColIdx) {
+        const sku = item.product.skuCode;
+        const imgData = loadedImages.get(sku);
+        const maxBox = Math.min(data.cell.width - 2.2, data.cell.height - 2, 11.5);
+
+        if (imgData && maxBox > 2) {
+          try {
+            const props = doc.getImageProperties(imgData);
+            const iw = props?.width || 100;
+            const ih = props?.height || 100;
+            const scale = Math.min(maxBox / iw, maxBox / ih);
+            const drawW = iw * scale;
+            const drawH = ih * scale;
+            const x = data.cell.x + (data.cell.width - drawW) / 2;
+            const y = data.cell.y + (data.cell.height - drawH) / 2;
+            const fmt = imgData.startsWith('data:image/png') ? 'PNG' : 'JPEG';
+            doc.addImage(imgData, fmt, x, y, drawW, drawH);
+          } catch (err) {
+            console.warn('PDF addImage error:', err);
+          }
+        } else if (maxBox > 2) {
+          const pSize = Math.min(9.5, maxBox);
+          const pX = data.cell.x + (data.cell.width - pSize) / 2;
+          const pY = data.cell.y + (data.cell.height - pSize) / 2;
+          doc.setFillColor(248, 250, 252);
+          doc.setDrawColor(226, 232, 240);
+          doc.rect(pX, pY, pSize, pSize, 'FD');
+          doc.setFontSize(4.8);
+          doc.setTextColor(148, 163, 184);
+          doc.text('IMG', pX + pSize / 2, pY + pSize / 2 + 1.5, { align: 'center' });
+        }
+      }
     }
-  }
+  });
 
-  // Draw Footer on all pages
+  // Render Closing Summary + Amount in Words + Terms + Logos + Signature at END of document ONLY
+  const grandTotals = calculateQuoteTotals(quote);
+  // @ts-ignore
+  const lastTableY = doc.lastAutoTable?.finalY || 100;
+  renderClosingDocumentBlock(
+    doc,
+    quote,
+    showroom,
+    grandTotals,
+    lastTableY,
+    pageWidth,
+    pageHeight,
+    margin,
+    opts.includeGrandTotalRow !== false && showOfferCol,
+    includeLogos
+  );
+
   const totalPages = doc.internal.pages.length - 1;
   for (let p = 1; p <= totalPages; p++) {
     doc.setPage(p);
-    drawMasterFooter(doc, p, totalPages, showroom, includeLogos);
+    drawPageFooter(doc, p, totalPages, showroom, pageWidth, pageHeight, margin);
   }
 
   return doc;
 }
 
 /**
- * Renders the Grand Total summary table block across all bathroom options
+ * Renders the clean closing section (Grand Total, Amount in Words, Terms & Conditions, Partner Logos, Signature)
+ * on the remaining space of the last page or on a clean new page if space is tight.
  */
-function renderGrandTotalBlock(
+function renderClosingDocumentBlock(
   doc: any,
   quote: Quotation,
   showroom: ShowroomInfo,
   grandTotals: ReturnType<typeof calculateQuoteTotals>,
-  sections: QuoteSection[],
-  startY: number
+  afterTableY: number,
+  pageWidth: number,
+  pageHeight: number,
+  margin: number,
+  showGrandTotal: boolean,
+  includeLogos: boolean
 ): void {
-  const margin = 12;
-  const rightMargin = 285;
-  const printableWidth = 273;
+  const rightMargin = pageWidth - margin;
+  const printableWidth = pageWidth - margin * 2;
+  const terms = (showroom.termsAndConditions || []).slice(0, 8);
 
-  // Header Title
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
-  doc.setTextColor(15, 23, 42); // slate-900
-  doc.text('OVERALL QUOTATION SUMMARY (ALL BATHROOM OPTIONS):', margin, startY + 4);
+  const grandTotalHeight = showGrandTotal
+    ? (grandTotals.extraLumpSumDiscount > 0 ? 19 : 13.5)
+    : 0;
+  const termsHeight = terms.length > 0 ? 10 + terms.length * 4 : 0;
+  const logosHeight = includeLogos ? 19 : 0;
+  const sigHeight = 16;
+  const neededHeight = grandTotalHeight + termsHeight + logosHeight + sigHeight + 8;
 
-  // Summary Table Box on Left
-  const summaryBoxWidth = 140;
-  doc.setFillColor(248, 250, 252); // slate-50
-  doc.setDrawColor(203, 213, 225); // slate-300
-  doc.setLineWidth(0.3);
+  let curY = afterTableY + 2;
+  if (curY + neededHeight > pageHeight - 10) {
+    doc.addPage();
+    drawShowroomMasthead(doc, showroom, pageWidth, margin, includeLogos);
+    curY = 28;
+  }
 
-  const rowHeight = 5;
-  const boxHeight = 10 + (sections.length * rowHeight) + 12;
-  doc.rect(margin, startY + 7, summaryBoxWidth, boxHeight, 'FD');
+  // 1. Grand Total + Extra Discount + Amount in Words Box
+  if (showGrandTotal) {
+    doc.setDrawColor(100, 116, 139);
+    doc.setLineWidth(0.25);
 
-  let curY = startY + 13;
-  sections.forEach((sec, idx) => {
-    const secTotals = calculateSectionTotals(sec, quote.defaultDiscountPercent);
-    const label = getBathroomOptionLabel(idx, sec.name);
-    
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
-    doc.setTextColor(51, 65, 85);
-    doc.text(label, margin + 4, curY);
+    if (grandTotals.extraLumpSumDiscount > 0) {
+      doc.setFillColor(255, 255, 255);
+      doc.rect(margin, curY, printableWidth, 5.8, 'FD');
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(51, 65, 85);
+      doc.text('Extra Lump-Sum Discount:', rightMargin - 35, curY + 4, { align: 'right' });
+      doc.text(`-${Math.round(grandTotals.extraLumpSumDiscount).toLocaleString('en-IN')}`, rightMargin - 2, curY + 4, { align: 'right' });
+      curY += 5.8;
+    }
 
+    doc.setFillColor(241, 245, 249);
+    doc.rect(margin, curY, printableWidth, 7.2, 'FD');
     doc.setFont('helvetica', 'bold');
-    doc.text(`Rs. ${Math.round(secTotals.totalOffer).toLocaleString('en-IN')}`, margin + summaryBoxWidth - 4, curY, { align: 'right' });
-    curY += rowHeight;
-  });
+    doc.setFontSize(9);
+    doc.setTextColor(15, 23, 42);
+    const totalLabel = `GRAND TOTAL (${quote.taxType === 'inclusive' ? 'Incl. 18% GST' : quote.taxType === 'exclusive' ? '18% GST Extra' : 'Net'}):`;
+    doc.text(totalLabel, rightMargin - 35, curY + 5, { align: 'right' });
+    doc.setFontSize(9.5);
+    doc.text(`Rs. ${Math.round(grandTotals.finalNetPayable).toLocaleString('en-IN')}`, rightMargin - 2, curY + 5, { align: 'right' });
+    curY += 7.2;
 
-  // Divider inside summary box
-  doc.setDrawColor(203, 213, 225);
-  doc.line(margin + 4, curY, margin + summaryBoxWidth - 4, curY);
-  curY += 5;
+    doc.setFillColor(255, 255, 255);
+    doc.rect(margin, curY, printableWidth, 6, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(51, 65, 85);
+    doc.text('Amount Chargeable (in words):', margin + 2, curY + 4.1);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(15, 23, 42);
+    doc.text(numberToIndianRupeesWords(grandTotals.finalNetPayable), margin + 41, curY + 4.1, {
+      maxWidth: printableWidth - 55
+    });
+    doc.setFont('helvetica', 'bold');
+    doc.text('E & O.E.', rightMargin - 2, curY + 4.1, { align: 'right' });
+    curY += 8;
+  }
 
-  // Net Grand Total
+  // 2. Terms & Conditions
+  if (terms.length > 0) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Terms & Conditions', margin + 2, curY + 4);
+    curY += 6;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(51, 65, 85);
+    terms.forEach((term, idx) => {
+      doc.text(`${idx + 1}. ${term}`, margin + 2, curY + 2.5, { maxWidth: printableWidth - 4 });
+      const wrapped = doc.splitTextToSize(`${idx + 1}. ${term}`, printableWidth - 4);
+      curY += wrapped.length * 3.5 + 0.6;
+    });
+    curY += 2;
+  }
+
+  // 3. Partner Brand Logos Strip (Bottom of Quote ONLY)
+  if (includeLogos) {
+    const logos = getActiveTemplateLogos(showroom);
+    const boxY = curY;
+    const boxH = 16;
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.2);
+    doc.rect(margin, boxY, printableWidth, boxH, 'D');
+
+    const slotW = printableWidth / 4;
+    const drawFittedLogo = (dataUrl: string | undefined, slotIdx: number, maxW: number, maxH: number) => {
+      if (!dataUrl) return;
+      try {
+        const props = doc.getImageProperties(dataUrl);
+        const iw = props?.width || 100;
+        const ih = props?.height || 40;
+        const scale = Math.min(maxW / iw, maxH / ih);
+        const w = iw * scale;
+        const h = ih * scale;
+        const x = margin + slotIdx * slotW + (slotW - w) / 2;
+        const y = boxY + (boxH - h) / 2;
+        doc.addImage(dataUrl, 'PNG', x, y, w, h);
+      } catch (e) {
+        console.warn('Footer logo render notice:', e);
+      }
+    };
+
+    drawFittedLogo(logos.footerLixil, 0, slotW - 6, 12);
+    drawFittedLogo(logos.footerQutone, 1, slotW - 6, 11);
+    drawFittedLogo(logos.footerCarysil, 2, slotW - 6, 11);
+    drawFittedLogo(logos.footerAddress, 3, slotW - 4, 13);
+
+    curY += boxH + 3;
+  }
+
+  // 4. Signature Strip
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.2);
+  doc.rect(margin, curY, printableWidth, 14, 'D');
+
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
-  doc.setTextColor(11, 33, 63); // Navy GROHE
-  doc.text('GRAND TOTAL (OFFER PRICE):', margin + 4, curY);
-  doc.text(`Rs. ${Math.round(grandTotals.finalNetPayable).toLocaleString('en-IN')}`, margin + summaryBoxWidth - 4, curY, { align: 'right' });
-
-  // Tax note
-  curY += 4.5;
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7);
-  doc.setTextColor(100, 116, 139);
-  const taxNote = quote.taxType === 'inclusive' ? 'Prices inclusive of 18% GST' : '18% GST extra as applicable';
-  doc.text(`(${taxNote})`, margin + summaryBoxWidth - 4, curY, { align: 'right' });
-
-  // Signature Block on Right
-  const sigX = margin + summaryBoxWidth + 12;
-  const sigWidth = rightMargin - sigX;
-
-  doc.setFillColor(255, 255, 255);
-  doc.rect(sigX, startY + 7, sigWidth, boxHeight, 'FD');
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
+  doc.setFontSize(7.5);
   doc.setTextColor(15, 23, 42);
-  doc.text('TERMS & CONDITIONS:', sigX + 4, startY + 12);
+  doc.text(`For ${(showroom.name || 'KP Studio')}`, rightMargin - 3, curY + 4.5, { align: 'right' });
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(6.5);
-  doc.setTextColor(100, 116, 139);
-  (showroom.termsAndConditions || []).slice(0, 3).forEach((t, i) => {
-    doc.text(`• ${t}`, sigX + 4, startY + 16.5 + (i * 3.8), { maxWidth: sigWidth - 8 });
-  });
-
-  // Signatures line at bottom of sig box
-  const sigLineY = startY + boxHeight - 2;
-  doc.setFont('helvetica', 'bold');
   doc.setFontSize(7);
-  doc.setTextColor(51, 65, 85);
-  doc.text('Customer Acceptance Signature', sigX + 4, sigLineY);
-  doc.text(`For ${showroom.name} (Authorized Signatory)`, rightMargin - 4, sigLineY, { align: 'right' });
+  doc.setTextColor(71, 85, 105);
+  doc.text('Customer Acceptance Signature', margin + 3, curY + 11.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(15, 23, 42);
+  doc.text('Authorized Signatory', rightMargin - 3, curY + 11.5, { align: 'right' });
 }
 
 /**
  * Main export function called by UI buttons
  */
 export async function exportQuotationToPdf(
-  rawQuote: Quotation, 
+  rawQuote: Quotation,
   showroom: ShowroomInfo,
   options?: PdfExportOptions
 ): Promise<void> {
   const quote = normalizeQuote(rawQuote);
   const doc = await generateMasterTemplatePdf(quote, showroom, options);
-  
+
   const cleanFileName = `GROHE_SELECTION_SHEET_${quote.quoteNumber.replace(/[\/\\:]/g, '_')}.pdf`;
   doc.save(cleanFileName);
 }

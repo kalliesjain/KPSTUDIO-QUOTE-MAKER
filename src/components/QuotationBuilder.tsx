@@ -81,8 +81,9 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
   const [pdfOptions, setPdfOptions] = useState<PdfExportOptions>({
     showMrpColumn: true,
     showDiscountColumn: true,
-    showTotalMrpColumn: true,
+    showTotalMrpColumn: false,
     showQuantityColumn: true,
+    showUnitOfferColumn: true,
     showOfferPriceColumn: true,
     showPriceSegmentColumn: true,
     showSerialNumberColumn: true,
@@ -92,7 +93,8 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
     showDesignCollection: false,
     showStatusColumn: false,
     includeCompanyHeaderFooter: true,
-    includeGrandTotalRow: true
+    includeGrandTotalRow: true,
+    orientation: 'portrait'
   });
 
   // Customer Input Handlers
@@ -590,8 +592,9 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       showPriceSegmentColumn: true,
                       showMrpColumn: true,
                       showQuantityColumn: true,
-                      showTotalMrpColumn: true,
+                      showTotalMrpColumn: false,
                       showDiscountColumn: true,
+                      showUnitOfferColumn: true,
                       showOfferPriceColumn: true,
                       includeGrandTotalRow: true
                     }))
@@ -613,6 +616,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       showQuantityColumn: true,
                       showTotalMrpColumn: false,
                       showDiscountColumn: false,
+                      showUnitOfferColumn: true,
                       showOfferPriceColumn: true,
                       includeGrandTotalRow: true
                     }))
@@ -634,6 +638,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       showQuantityColumn: true,
                       showTotalMrpColumn: false,
                       showDiscountColumn: false,
+                      showUnitOfferColumn: true,
                       showOfferPriceColumn: true,
                       includeGrandTotalRow: true
                     }))
@@ -655,6 +660,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                       showQuantityColumn: true,
                       showTotalMrpColumn: false,
                       showDiscountColumn: false,
+                      showUnitOfferColumn: false,
                       showOfferPriceColumn: false,
                       includeGrandTotalRow: false
                     }))
@@ -712,14 +718,15 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
                 <div className="grid grid-cols-2 gap-2.5">
                   {[
                     { key: 'showSerialNumberColumn', label: 'Serial # (S/R)' },
-                    { key: 'showSkuCodeColumn', label: 'SKU Code' },
-                    { key: 'showImageColumn', label: 'Product Image' },
+                    { key: 'showSkuCodeColumn', label: 'Art / SKU Code' },
+                    { key: 'showImageColumn', label: 'Reference Image' },
                     { key: 'showPriceSegmentColumn', label: 'Series (G3/G4)' },
-                    { key: 'showMrpColumn', label: 'Unit MRP' },
                     { key: 'showQuantityColumn', label: 'Quantity (QTY)' },
+                    { key: 'showMrpColumn', label: 'Unit MRP' },
                     { key: 'showTotalMrpColumn', label: 'Total MRP' },
-                    { key: 'showDiscountColumn', label: 'Discount % (DIS%)' },
-                    { key: 'showOfferPriceColumn', label: 'Offer Price' }
+                    { key: 'showDiscountColumn', label: 'Discount % (DISC)' },
+                    { key: 'showUnitOfferColumn', label: 'Discounted Rate' },
+                    { key: 'showOfferPriceColumn', label: 'Amount (Line Total)' }
                   ].map((item) => (
                     <label
                       key={item.key}

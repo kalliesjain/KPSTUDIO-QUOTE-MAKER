@@ -45,6 +45,7 @@ export interface PdfExportOptions {
   showDiscountColumn: boolean;
   showTotalMrpColumn?: boolean;
   showQuantityColumn?: boolean;
+  showUnitOfferColumn?: boolean;
   showOfferPriceColumn?: boolean;
   showPriceSegmentColumn: boolean;
   selectedPriceSegments?: string[];
