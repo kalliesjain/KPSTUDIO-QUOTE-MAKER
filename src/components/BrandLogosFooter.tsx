@@ -16,7 +16,7 @@ export const BrandLogosFooter: React.FC<BrandLogosFooterProps> = ({ showroom }) 
           <div className="flex items-center space-x-2 text-white font-bold text-base">
             <div className="w-8 h-8 rounded-lg bg-white p-0.5 flex items-center justify-center">
               <img 
-                src="/logos/logo_2_row1_col5.png" 
+                src="/logos/logo_2_row1_col5.png?v=2" 
                 alt="KP Studio Logo" 
                 className="w-full h-full object-contain"
               />

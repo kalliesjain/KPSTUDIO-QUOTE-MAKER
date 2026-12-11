@@ -149,7 +149,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
           <div className="flex items-center space-x-3 mb-2">
             <div className="w-10 h-10 rounded-xl bg-white border border-slate-700 p-1 flex items-center justify-center shrink-0">
               <img
-                src="/logos/logo_2_row1_col5.png"
+                src="/logos/logo_2_row1_col5.png?v=2"
                 alt="KP Studio Logo"
                 className="w-full h-full object-contain"
               />

@@ -41,7 +41,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             <div className="w-9 h-9 rounded-lg border border-[#E7E5E2] bg-white p-1 flex items-center justify-center shadow-2xs">
               <img 
-                src="/logos/logo_2_row1_col5.png" 
+                src="/logos/logo_2_row1_col5.png?v=2" 
                 alt="KP Studio Logo" 
                 className="w-full h-full object-contain"
               />
