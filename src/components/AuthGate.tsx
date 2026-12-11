@@ -147,8 +147,12 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         {/* Top Header Banner */}
         <div className="bg-slate-900 px-6 py-6 text-white relative">
           <div className="flex items-center space-x-3 mb-2">
-            <div className="w-10 h-10 rounded-xl bg-sky-500/20 border border-sky-400/30 flex items-center justify-center text-sky-400">
-              <Building2 className="w-5 h-5" />
+            <div className="w-10 h-10 rounded-xl bg-white border border-slate-700 p-1 flex items-center justify-center shrink-0">
+              <img
+                src="/logos/logo_2_row1_col5.png"
+                alt="KP Studio Logo"
+                className="w-full h-full object-contain"
+              />
             </div>
             <div>
               <div className="flex items-center space-x-2">

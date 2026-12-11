@@ -176,7 +176,22 @@ function drawShowroomMasthead(
     const logos = getActiveTemplateLogos(showroom);
     try {
       if (logos.headerCompany) {
-        doc.addImage(logos.headerCompany, 'PNG', margin, 5.5, 12.7, 11);
+        const boxW = 16;
+        const boxH = 15;
+        let drawW = 13.05;
+        let drawH = 15;
+        try {
+          const props = doc.getImageProperties(logos.headerCompany);
+          if (props && props.width > 0 && props.height > 0) {
+            const scale = Math.min(boxW / props.width, boxH / props.height);
+            drawW = props.width * scale;
+            drawH = props.height * scale;
+          }
+        } catch {
+          // Fallback to default dimensions if properties unavailable
+        }
+        const drawY = 5 + (boxH - drawH) / 2;
+        doc.addImage(logos.headerCompany, 'PNG', margin, drawY, drawW, drawH, 'kp_header_company', 'FAST');
       }
     } catch (err) {
       console.warn('Could not add header company logo:', err);
@@ -184,7 +199,7 @@ function drawShowroomMasthead(
 
     try {
       if (logos.headerGrohe) {
-        doc.addImage(logos.headerGrohe, 'PNG', rightMargin - 18, 6.5, 18, 9);
+        doc.addImage(logos.headerGrohe, 'PNG', rightMargin - 18, 6.5, 18, 9, 'kp_header_grohe', 'FAST');
       }
     } catch (err) {
       console.warn('Could not add header Grohe logo:', err);
