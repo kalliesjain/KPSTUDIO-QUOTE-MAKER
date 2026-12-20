@@ -1,5 +1,6 @@
-import { Quotation, QuoteSection, QuoteItem, GroheProduct } from '../types';
+import { Quotation, QuoteSection, QuoteItem, GroheProduct, TileQuoteItem } from '../types';
 import { normalizePipelineStatus } from './pipelineUtils';
+import { calculateTileItemTotals, createDefaultTileDetails, inferSqftPerBoxFromSize } from './tilePresets';
 
 /**
  * Recursively removes all `undefined` values from an object or array before writing to Firestore.
@@ -39,9 +40,12 @@ export function normalizeQuote(raw: any): Quotation {
     return createDefaultQuotation();
   }
 
+  const isTiles = raw.quoteDivision === 'tiles';
+
   const quote: Quotation = {
     id: raw.id || `quote_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-    quoteNumber: raw.quoteNumber || 'KPS/DRAFT',
+    quoteDivision: isTiles ? 'tiles' : 'bathware',
+    quoteNumber: raw.quoteNumber || (isTiles ? 'KPS/T/DRAFT' : 'KPS/DRAFT'),
     version: raw.version || 1,
     revisionNote: raw.revisionNote || '',
     versionHistory: raw.versionHistory || [],
@@ -106,7 +110,24 @@ export function normalizeQuote(raw: any): Quotation {
     }));
   }
 
-  // Ensure there is at least one default section
+  // Normalize Tiles division data if present
+  if (isTiles || Array.isArray(raw.tileItems)) {
+    quote.tileItems = Array.isArray(raw.tileItems) ? raw.tileItems.map(cleanTileItem) : [];
+    const defDetails = createDefaultTileDetails();
+    quote.tileDetails = {
+      ...defDetails,
+      ...(raw.tileDetails || {}),
+      extraCharges: Array.isArray(raw.tileDetails?.extraCharges)
+        ? raw.tileDetails.extraCharges.map((c: any, idx: number) => ({
+            id: c.id || `charge_${idx}`,
+            label: String(c.label || 'EXTRA CHARGE'),
+            amount: Number(c.amount) || 0
+          }))
+        : defDetails.extraCharges
+    };
+  }
+
+  // Ensure there is at least one default section (used by Bathware division)
   if (!quote.sections || quote.sections.length === 0) {
     quote.sections = [
       {
@@ -154,6 +175,37 @@ function cleanQuoteItem(it: any): QuoteItem {
   }
 
   return item;
+}
+
+function cleanTileItem(it: any): TileQuoteItem {
+  const unit = it.pricingUnit === 'piece' || it.pricingUnit === 'bag' ? it.pricingUnit : 'sqft';
+  const size = String(it.size || '').trim();
+  const sqftPerBox =
+    it.sqftPerBox !== undefined && it.sqftPerBox !== null
+      ? Number(it.sqftPerBox) || 0
+      : unit === 'sqft'
+      ? inferSqftPerBoxFromSize(size) || 32
+      : 0;
+
+  return {
+    id: it.id || `tile_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+    skuCode: it.skuCode ? String(it.skuCode).trim() : undefined,
+    designName: it.designName ? String(it.designName).trim() : undefined,
+    brand: it.brand ? String(it.brand).trim() : undefined,
+    imageUrl: it.imageUrl || undefined,
+    finish: String(it.finish || 'POLISH').trim(),
+    size,
+    areaOfApplication: String(it.areaOfApplication || '').trim(),
+    pricingUnit: unit,
+    sqftPerBox,
+    customSqftLabel: it.customSqftLabel ? String(it.customSqftLabel).trim() : undefined,
+    mrp: Number(it.mrp) || 0,
+    offerPrice: Number(it.offerPrice) || 0,
+    boxesOrQty: Math.max(0, Number(it.boxesOrQty) || 0),
+    requiredAreaSqft: it.requiredAreaSqft !== undefined ? Number(it.requiredAreaSqft) || 0 : undefined,
+    wastagePercent: it.wastagePercent !== undefined ? Number(it.wastagePercent) || 0 : undefined,
+    notes: it.notes ? String(it.notes) : undefined
+  };
 }
 
 export function createDefaultQuotation(): Quotation {
@@ -205,6 +257,9 @@ export function getAllQuoteItems(quote: Quotation): QuoteItem[] {
  * Returns total quantity count of all items in the quote.
  */
 export function getQuoteTotalItemCount(quote: Quotation): number {
+  if (quote.quoteDivision === 'tiles') {
+    return (quote.tileItems || []).length;
+  }
   return getAllQuoteItems(quote).reduce((sum, item) => sum + (item.quantity || 1), 0);
 }
 
@@ -264,6 +319,48 @@ export interface QuoteGrandTotals {
 }
 
 export function calculateQuoteTotals(quote: Quotation): QuoteGrandTotals {
+  if (quote.quoteDivision === 'tiles') {
+    const items = quote.tileItems || [];
+    if (quote.tileDetails?.quoteMode === 'selection_only') {
+      return {
+        totalMrp: 0,
+        totalGrossOffer: 0,
+        extraLumpSumDiscount: 0,
+        finalNetPayable: 0,
+        totalSavings: 0,
+        overallSavingsPercent: '0',
+        totalItemsCount: items.length,
+        totalSectionsCount: 1
+      };
+    }
+    let totalMrp = 0;
+    let totalGrossOffer = 0;
+    items.forEach(item => {
+      const calc = calculateTileItemTotals(item);
+      totalMrp += calc.lineMrp;
+      totalGrossOffer += calc.lineTotal;
+    });
+    const extraChargesSum = (quote.tileDetails?.extraCharges || []).reduce(
+      (sum, c) => sum + (Number(c.amount) || 0),
+      0
+    );
+    const extraDiscount = quote.extraLumpSumDiscount || 0;
+    const finalNetPayable = Math.max(0, totalGrossOffer + extraChargesSum - extraDiscount);
+    const totalSavings = Math.max(0, totalMrp - (totalGrossOffer - extraDiscount));
+    const overallSavingsPercent = totalMrp > 0 ? ((totalSavings / totalMrp) * 100).toFixed(1) : '0';
+
+    return {
+      totalMrp,
+      totalGrossOffer,
+      extraLumpSumDiscount: extraDiscount,
+      finalNetPayable,
+      totalSavings,
+      overallSavingsPercent,
+      totalItemsCount: items.length,
+      totalSectionsCount: 1
+    };
+  }
+
   let totalMrp = 0;
   let totalGrossOffer = 0;
   let totalItemsCount = 0;

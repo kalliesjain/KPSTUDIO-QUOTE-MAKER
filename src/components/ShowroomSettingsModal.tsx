@@ -93,6 +93,13 @@ const LOGO_CONFIGS: LogoCardConfig[] = [
     locationBadge: 'Footer • Column 4',
     description: 'Exact KP Studio registered address block (logo_6_row16_col4.png) with Bamroli Road Surat location.',
     aspectRatioHint: 'Default: Exact 520×130px KP Studio address mark'
+  },
+  {
+    key: 'tilesBanner',
+    label: 'Tiles Selection Sheet Top Banner',
+    locationBadge: 'Tiles PDF • Header Strip',
+    description: 'Optional wide hero banner shown above the Tiles table ("Beyond Boundaries, Beneath your feet"). Leave default for crisp built-in vector banner.',
+    aspectRatioHint: 'Recommended: Wide 10:1 banner image (e.g. 1200×140px)'
   }
 ];
 
@@ -487,6 +494,30 @@ export const ShowroomSettingsModal: React.FC<ShowroomSettingsModalProps> = ({
                   </button>
                 </div>
               ))}
+            </div>
+          </div>
+
+          {/* Separate Tiles Technical Specs & Terms */}
+          <div className="pt-4 border-t border-[#E7E5E2] grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <h4 className="text-xs font-bold text-teal-800 mb-1.5">Tiles PDF • Technical Specifications (1 per line)</h4>
+              <textarea
+                rows={3}
+                value={(form.tileTechnicalSpecs || []).join('\n')}
+                onChange={(e) => setForm(prev => ({ ...prev, tileTechnicalSpecs: e.target.value.split('\n') }))}
+                className="w-full px-3 py-2 bg-[#FAFAF9] border border-[#E7E5E2] rounded-lg text-xs text-[#1C1B1A]"
+                placeholder="One specification per line..."
+              />
+            </div>
+            <div>
+              <h4 className="text-xs font-bold text-teal-800 mb-1.5">Tiles PDF • Terms &amp; Conditions (1 per line)</h4>
+              <textarea
+                rows={4}
+                value={(form.tileTermsAndConditions || []).join('\n')}
+                onChange={(e) => setForm(prev => ({ ...prev, tileTermsAndConditions: e.target.value.split('\n') }))}
+                className="w-full px-3 py-2 bg-[#FAFAF9] border border-[#E7E5E2] rounded-lg text-xs text-[#1C1B1A]"
+                placeholder="One term per line..."
+              />
             </div>
           </div>
         </form>

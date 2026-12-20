@@ -48,6 +48,7 @@ import { FollowUpModal } from './FollowUpModal';
 interface WelcomePageProps {
   showroom: ShowroomInfo;
   onCreateNewQuote: () => void;
+  onCreateNewTilesQuote?: () => void;
   onViewHistory: () => void;
   onEditQuote: (quoteId: string) => void;
   onOpenCatalog: () => void;
@@ -57,6 +58,7 @@ interface WelcomePageProps {
 export const WelcomePage: React.FC<WelcomePageProps> = ({
   showroom,
   onCreateNewQuote,
+  onCreateNewTilesQuote,
   onViewHistory,
   onEditQuote,
   onOpenCatalog,
@@ -486,25 +488,36 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           
-          {/* Card 1: Create New Quote */}
-          <div 
-            onClick={onCreateNewQuote}
-            className="group bg-white p-5 rounded-xl border border-[#E7E5E2] hover:border-[#1E3A5F] shadow-xs hover:shadow-md transition-all cursor-pointer flex flex-col justify-between"
-          >
+          {/* Card 1: Create New Quote (Bathware & Tiles) */}
+          <div className="bg-white p-5 rounded-xl border border-[#E7E5E2] hover:border-[#1E3A5F] shadow-xs transition-all flex flex-col justify-between">
             <div>
-              <div className="w-10 h-10 rounded-lg bg-[#EBF1F7] text-[#1E3A5F] flex items-center justify-center mb-4 group-hover:scale-105 transition-transform">
+              <div className="w-10 h-10 rounded-lg bg-[#EBF1F7] text-[#1E3A5F] flex items-center justify-center mb-4">
                 <FilePlus className="w-5 h-5" />
               </div>
-              <h3 className="font-serif font-bold text-base text-[#1C1B1A] group-hover:text-[#1E3A5F] transition-colors">
+              <h3 className="font-serif font-bold text-base text-[#1C1B1A]">
                 Create Quotation
               </h3>
               <p className="text-xs text-[#6B6864] mt-1 leading-relaxed">
-                Build a new luxury bathware proposal with room zoning, MRP calculation, and live gross margins.
+                Start a Bathware quote (GROHE / Astral) or a separate Tiles Selection Sheet (Sq.Ft / Box).
               </p>
             </div>
-            <div className="mt-4 pt-3 border-t border-[#E7E5E2] flex items-center text-xs font-semibold text-[#1E3A5F]">
-              <span>Start Blank Quote</span>
-              <ArrowRight className="w-3.5 h-3.5 ml-1 group-hover:translate-x-1 transition-transform" />
+            <div className="mt-4 pt-3 border-t border-[#E7E5E2] flex flex-wrap items-center gap-2 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={onCreateNewQuote}
+                className="flex-1 bg-[#1E3A5F] hover:bg-[#162D4A] text-white px-2.5 py-1.5 rounded-lg cursor-pointer text-center"
+              >
+                Bathware
+              </button>
+              {onCreateNewTilesQuote && (
+                <button
+                  type="button"
+                  onClick={onCreateNewTilesQuote}
+                  className="flex-1 bg-teal-700 hover:bg-teal-800 text-white px-2.5 py-1.5 rounded-lg cursor-pointer text-center"
+                >
+                  Tiles Sheet
+                </button>
+              )}
             </div>
           </div>
 

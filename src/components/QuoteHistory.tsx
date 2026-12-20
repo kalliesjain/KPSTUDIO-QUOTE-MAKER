@@ -55,6 +55,8 @@ import {
 } from '../services/firestoreService';
 import { exportQuotationToPdf } from '../services/pdfExport';
 import { exportQuotationToExcel } from '../services/excelExport';
+import { exportTilesQuotationToPdf } from '../services/tilesPdfExport';
+import { exportTilesQuotationToExcel } from '../services/tilesExcelExport';
 import { useAuth } from '../context/AuthContext';
 import { PipelineStatusSelector } from './PipelineStatusSelector';
 import { PIPELINE_STATUSES, normalizePipelineStatus } from '../utils/pipelineUtils';
@@ -88,6 +90,7 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
   const [sortBy, setSortBy] = useState<SortMode>('updated');
   const [onlyDueFollowUps, setOnlyDueFollowUps] = useState(false);
   const [selectedStatusFilter, setSelectedStatusFilter] = useState<string>('all');
+  const [divisionFilter, setDivisionFilter] = useState<'all' | 'bathware' | 'tiles'>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'mine'>('all');
 
@@ -192,6 +195,11 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
 
   const filteredQuotes = useMemo(() => {
     const list = displayedQuotesPool.filter(q => {
+      if (divisionFilter !== 'all') {
+        const qDiv = q.quoteDivision === 'tiles' ? 'tiles' : 'bathware';
+        if (qDiv !== divisionFilter) return false;
+      }
+
       if (filterMode === 'mine' && currentUser) {
         if (q.userId && q.userId !== currentUser.uid && q.userEmail !== currentUser.email) {
           return false;
@@ -245,6 +253,7 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
     });
   }, [
     displayedQuotesPool,
+    divisionFilter,
     filterMode,
     selectedStatusFilter,
     onlyDueFollowUps,
@@ -507,7 +516,11 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
         showTemporaryNotice('Could not load quotation data for PDF export.', 'error');
         return;
       }
-      await exportQuotationToPdf(target, showroom);
+      if (target.quoteDivision === 'tiles') {
+        await exportTilesQuotationToPdf(target, showroom);
+      } else {
+        await exportQuotationToPdf(target, showroom);
+      }
     } catch (err: any) {
       console.error('PDF export error:', err);
       showTemporaryNotice(err?.message || 'Failed to generate PDF.', 'error');
@@ -531,7 +544,11 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
         showTemporaryNotice('Could not load quotation data for Excel export.', 'error');
         return;
       }
-      await exportQuotationToExcel(target, showroom);
+      if (target.quoteDivision === 'tiles') {
+        await exportTilesQuotationToExcel(target, showroom);
+      } else {
+        await exportQuotationToExcel(target, showroom);
+      }
     } catch (err: any) {
       console.error('Excel export error:', err);
       showTemporaryNotice(
@@ -921,8 +938,27 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
             )}
           </div>
 
-          {/* Right: Team Filter, Sort, Search */}
+          {/* Right: Division Filter, Team Filter, Sort, Search */}
           <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center bg-[#FAFAF9] p-0.5 rounded-lg border border-[#E7E5E2]">
+              {(['all', 'bathware', 'tiles'] as const).map(div => (
+                <button
+                  key={div}
+                  type="button"
+                  onClick={() => setDivisionFilter(div)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer capitalize ${
+                    divisionFilter === div
+                      ? div === 'tiles'
+                        ? 'bg-teal-700 text-white shadow-xs font-semibold'
+                        : 'bg-white text-[#1E3A5F] shadow-xs font-semibold'
+                      : 'text-[#6B6864] hover:text-[#1C1B1A]'
+                  }`}
+                >
+                  {div === 'all' ? 'All Divisions' : div}
+                </button>
+              ))}
+            </div>
+
             {currentUser && (
               <div className="flex items-center bg-[#FAFAF9] p-0.5 rounded-lg border border-[#E7E5E2]">
                 <button
@@ -1090,6 +1126,15 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
                           >
                             #{q.quoteNumber}
                           </button>
+                          <span
+                            className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded border ${
+                              q.quoteDivision === 'tiles'
+                                ? 'bg-teal-50 text-teal-800 border-teal-200'
+                                : 'bg-[#EBF1F7] text-[#1E3A5F] border-[#D7E3EF]'
+                            }`}
+                          >
+                            {q.quoteDivision === 'tiles' ? 'Tiles' : 'Bath'}
+                          </span>
                           <button
                             type="button"
                             onClick={() => openDrawer(q.id, 'revisions')}

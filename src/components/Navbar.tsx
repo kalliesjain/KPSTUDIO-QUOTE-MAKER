@@ -6,13 +6,18 @@ import {
   PlusCircle, 
   Home, 
   LogOut,
-  Users
+  Users,
+  Layers,
+  Bath
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { QuoteDivision } from '../types';
 
 interface NavbarProps {
   activeTab: 'welcome' | 'builder' | 'catalog' | 'history' | 'settings' | 'users';
   setActiveTab: (tab: 'welcome' | 'builder' | 'catalog' | 'history' | 'settings' | 'users') => void;
+  activeDivision: QuoteDivision;
+  setActiveDivision: (div: QuoteDivision) => void;
   itemCount: number;
   quoteNumber: string;
   onNewQuote: () => void;
@@ -21,6 +26,8 @@ interface NavbarProps {
 export const Navbar: React.FC<NavbarProps> = ({
   activeTab,
   setActiveTab,
+  activeDivision,
+  setActiveDivision,
   itemCount,
   quoteNumber,
   onNewQuote
@@ -49,11 +56,38 @@ export const Navbar: React.FC<NavbarProps> = ({
             <div className="flex flex-col">
               <div className="flex items-center gap-2">
                 <span className="font-serif font-bold text-sm tracking-tight text-[#1C1B1A]">KP STUDIO</span>
-                <span className="bg-[#EBF1F7] text-[#1E3A5F] border border-[#D7E3EF] text-[10px] font-semibold px-2 py-0.5 rounded-md uppercase tracking-wider">
-                  GROHE SURAT
-                </span>
+                <div className="inline-flex items-center bg-[#F5F4F0] p-0.5 rounded-lg border border-[#E7E5E2]">
+                  <button
+                    type="button"
+                    onClick={() => setActiveDivision('bathware')}
+                    className={`flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider cursor-pointer transition-all ${
+                      activeDivision === 'bathware'
+                        ? 'bg-[#1E3A5F] text-white shadow-2xs'
+                        : 'text-[#6B6864] hover:text-[#1C1B1A]'
+                    }`}
+                    title="Bathware Division (GROHE / LIXIL / Astral)"
+                  >
+                    <Bath className="w-3 h-3" />
+                    <span>Bathware</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveDivision('tiles')}
+                    className={`flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider cursor-pointer transition-all ${
+                      activeDivision === 'tiles'
+                        ? 'bg-[#1E3A5F] text-white shadow-2xs'
+                        : 'text-[#6B6864] hover:text-[#1C1B1A]'
+                    }`}
+                    title="Tiles & Surfaces Division (Qutone / 6 Brands)"
+                  >
+                    <Layers className="w-3 h-3" />
+                    <span>Tiles</span>
+                  </button>
+                </div>
               </div>
-              <span className="text-[10px] text-[#6B6864] hidden sm:inline">Quotation & Specification Engine</span>
+              <span className="text-[10px] text-[#6B6864] hidden sm:inline">
+                {activeDivision === 'tiles' ? 'Tiles, Sinks & Adhesives Engine' : 'Bathware Quotation Engine'}
+              </span>
             </div>
           </div>
 

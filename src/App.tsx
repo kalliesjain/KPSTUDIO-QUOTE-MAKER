@@ -4,38 +4,49 @@ import { Navbar } from './components/Navbar';
 import { WelcomePage } from './components/WelcomePage';
 import { ProductSearch } from './components/ProductSearch';
 import { QuotationBuilder } from './components/QuotationBuilder';
+import { TilesBuilder } from './components/TilesBuilder';
+import { TilesCatalogPanel } from './components/TilesCatalogPanel';
 import { QuoteHistory } from './components/QuoteHistory';
 import { ProductCatalogModal } from './components/ProductCatalogModal';
 import { ShowroomSettingsModal } from './components/ShowroomSettingsModal';
 import { UserManagement } from './components/UserManagement';
 import { BrandLogosFooter } from './components/BrandLogosFooter';
-import { Quotation, QuoteItem, GroheProduct, ShowroomInfo, QuoteVersionRecord } from './types';
+import { Quotation, QuoteItem, GroheProduct, ShowroomInfo, QuoteVersionRecord, QuoteDivision, PipelineStatus } from './types';
 import { 
   getDraftQuote, 
-  saveDraftQuote, 
+  saveDraftQuote,
+  getDraftTilesQuote,
+  saveDraftTilesQuote,
   saveQuotation, 
   getShowroomInfo, 
   saveShowroomInfo,
   createNewQuotation,
   loadFullQuotation,
-  restoreQuoteVersion 
+  restoreQuoteVersion,
+  updateQuotationPipelineStatus as updateQuotationPipelineStatusLocal
 } from './services/storage';
 import { 
   saveQuotationToFirestore, 
   loadQuotationFromFirestore,
   getShowroomInfoFromFirestore,
-  syncProductsDeltaFromFirestore
+  syncProductsDeltaFromFirestore,
+  updateQuotationPipelineStatusInFirestore
 } from './services/firestoreService';
 import { setFirestoreProductsCache, cleanupStorageQuota, setCatalogSyncState } from './services/productStorage';
-import { normalizeQuote, getAllQuoteItems } from './utils/quoteUtils';
+import { normalizeQuote, getAllQuoteItems, getQuoteTotalItemCount } from './utils/quoteUtils';
 import { useAuth } from './context/AuthContext';
 
 
 export function App() {
   const { currentUser, userProfile } = useAuth();
   const [activeTab, setActiveTab] = useState<'welcome' | 'builder' | 'catalog' | 'history' | 'settings' | 'users'>('welcome');
+  const [activeDivision, setActiveDivision] = useState<QuoteDivision>('bathware');
 
   const [quote, setQuote] = useState<Quotation>(() => normalizeQuote(getDraftQuote()));
+  const [tilesQuote, setTilesQuote] = useState<Quotation>(() => normalizeQuote(getDraftTilesQuote()));
+
+  const currentDraft = activeDivision === 'tiles' ? tilesQuote : quote;
+  const setCurrentDraft = activeDivision === 'tiles' ? setTilesQuote : setQuote;
   const [showroom, setShowroom] = useState<ShowroomInfo>(getShowroomInfo);
   const [catalogModalOpen, setCatalogModalOpen] = useState(false);
   const [targetCatalogSectionId, setTargetCatalogSectionId] = useState<string | undefined>(undefined);
@@ -77,20 +88,26 @@ export function App() {
   useEffect(() => {
     const realName = userProfile?.displayName?.trim() || currentUser?.displayName?.trim();
     if (realName) {
-      setQuote(prev => {
+      const syncExec = (prev: Quotation) => {
         const curExec = (prev.salesExecutive || '').trim();
         if (!curExec || curExec === 'Showroom Manager' || curExec === 'Showroom Executive') {
           return { ...prev, salesExecutive: realName, userId: currentUser?.uid, userEmail: currentUser?.email || prev.userEmail };
         }
         return prev;
-      });
+      };
+      setQuote(syncExec);
+      setTilesQuote(syncExec);
     }
   }, [userProfile, currentUser]);
 
-  // Auto-persist draft quote
+  // Auto-persist separate drafts per division
   useEffect(() => {
     saveDraftQuote(quote);
   }, [quote]);
+
+  useEffect(() => {
+    saveDraftTilesQuote(tilesQuote);
+  }, [tilesQuote]);
 
   // Toast notification trigger
   const showToast = (msg: string) => {
@@ -181,59 +198,80 @@ export function App() {
 
   // Handle Save Quote (with cloud Firestore sync & version increment support)
   const handleSaveQuote = async (createNewVersion: boolean = false, revisionNote?: string) => {
-    const authorName = userProfile?.displayName?.trim() || currentUser?.displayName?.trim() || currentUser?.email?.split('@')[0] || quote.salesExecutive || '';
-    const authorEmail = currentUser?.email || quote.userEmail || '';
+    const targetQuote = currentDraft;
+    const authorName = userProfile?.displayName?.trim() || currentUser?.displayName?.trim() || currentUser?.email?.split('@')[0] || targetQuote.salesExecutive || '';
+    const authorEmail = currentUser?.email || targetQuote.userEmail || '';
 
     try {
       if (currentUser) {
-        const savedCloud = await saveQuotationToFirestore(quote, createNewVersion, authorName, authorEmail, revisionNote);
-        saveQuotation(savedCloud, false, authorName, authorEmail); // Keep local backup in sync
-        setQuote(savedCloud);
+        const savedCloud = await saveQuotationToFirestore(targetQuote, createNewVersion, authorName, authorEmail, revisionNote);
+        saveQuotation(savedCloud, false, authorName, authorEmail);
+        setCurrentDraft(savedCloud);
         showToast(`Saved to Cloud: Quote #${savedCloud.quoteNumber} (v${savedCloud.version})`);
       } else {
-        const saved = saveQuotation(quote, createNewVersion, authorName, authorEmail, revisionNote);
-        setQuote(saved);
+        const saved = saveQuotation(targetQuote, createNewVersion, authorName, authorEmail, revisionNote);
+        setCurrentDraft(saved);
         showToast(`Saved Locally: Quote #${saved.quoteNumber} (v${saved.version})`);
       }
     } catch (err) {
       console.warn('Save quote notice:', err);
-      // Fallback local save
-      const saved = saveQuotation(quote, createNewVersion, authorName, authorEmail, revisionNote);
-      setQuote(saved);
+      const saved = saveQuotation(targetQuote, createNewVersion, authorName, authorEmail, revisionNote);
+      setCurrentDraft(saved);
       showToast(`Saved Locally: Quote #${saved.quoteNumber} (v${saved.version})`);
     }
   };
 
+  const handleUpdatePipelineStatus = async (status: PipelineStatus) => {
+    const updated = { ...currentDraft, pipelineStatus: status, updatedAt: new Date().toISOString() };
+    setCurrentDraft(updated);
+    if (currentUser) {
+      await updateQuotationPipelineStatusInFirestore(currentDraft.id, status).catch(() => {});
+    } else {
+      updateQuotationPipelineStatusLocal(currentDraft.id, status);
+    }
+    showToast(`Pipeline stage updated to ${status}`);
+  };
+
   // Start fresh quote explicitly
-  const startFreshQuote = () => {
+  const startFreshQuote = (divisionOverride?: QuoteDivision) => {
+    const div = divisionOverride || activeDivision;
     const authorName = userProfile?.displayName?.trim() || currentUser?.displayName?.trim() || currentUser?.email?.split('@')[0] || '';
-    const freshQuote = createNewQuotation(authorName);
+    const freshQuote = createNewQuotation(authorName, div);
     if (currentUser) {
       freshQuote.userId = currentUser.uid;
       freshQuote.userEmail = currentUser.email || '';
     }
-    setQuote(normalizeQuote(freshQuote));
+    setActiveDivision(div);
+    if (div === 'tiles') {
+      setTilesQuote(normalizeQuote(freshQuote));
+    } else {
+      setQuote(normalizeQuote(freshQuote));
+    }
     setActiveTab('builder');
     setShowNewQuoteModal(false);
-    showToast(`New Quote #${freshQuote.quoteNumber} initialized`);
+    showToast(`New ${div === 'tiles' ? 'Tiles' : 'Bathware'} Quote #${freshQuote.quoteNumber} initialized`);
   };
 
   // Handle Create/New Quote button click
-  const totalItemCount = quote.sections.reduce((sum, s) => sum + s.items.reduce((iSum, it) => iSum + it.quantity, 0), 0);
+  const totalItemCount = getQuoteTotalItemCount(currentDraft);
 
   const handleNewQuoteClick = () => {
     if (totalItemCount > 0) {
       setShowNewQuoteModal(true);
     } else {
-      startFreshQuote();
+      startFreshQuote(activeDivision);
     }
   };
 
   // Handle Load Quote from History
   const handleLoadQuote = (loadedQuote: Quotation) => {
-    setQuote(normalizeQuote(loadedQuote));
+    const norm = normalizeQuote(loadedQuote);
+    const div: QuoteDivision = norm.quoteDivision === 'tiles' ? 'tiles' : 'bathware';
+    setActiveDivision(div);
+    if (div === 'tiles') setTilesQuote(norm);
+    else setQuote(norm);
     setActiveTab('builder');
-    showToast(`Loaded Quote #${loadedQuote.quoteNumber} (v${loadedQuote.version})`);
+    showToast(`Loaded ${div === 'tiles' ? 'Tiles' : 'Bathware'} Quote #${norm.quoteNumber} (v${norm.version})`);
   };
 
   // Handle Edit Quote from Welcome Page or History
@@ -246,9 +284,13 @@ export function App() {
       target = loadFullQuotation(quoteId);
     }
     if (target) {
-      setQuote(normalizeQuote(target));
+      const norm = normalizeQuote(target);
+      const div: QuoteDivision = norm.quoteDivision === 'tiles' ? 'tiles' : 'bathware';
+      setActiveDivision(div);
+      if (div === 'tiles') setTilesQuote(norm);
+      else setQuote(norm);
       setActiveTab('builder');
-      showToast(`Loaded Quote #${target.quoteNumber} (v${target.version}) - Edit & Save as Rev v${target.version + 1}`);
+      showToast(`Loaded Quote #${norm.quoteNumber} (v${norm.version}) - Edit & Save as Rev v${norm.version + 1}`);
     }
   };
 
@@ -295,8 +337,10 @@ export function App() {
       <Navbar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
+        activeDivision={activeDivision}
+        setActiveDivision={setActiveDivision}
         itemCount={totalItemCount}
-        quoteNumber={quote.quoteNumber}
+        quoteNumber={currentDraft.quoteNumber}
         onNewQuote={handleNewQuoteClick}
       />
 
@@ -308,8 +352,17 @@ export function App() {
           <WelcomePage
             showroom={showroom}
             onCreateNewQuote={() => {
-              if (totalItemCount === 0) {
-                startFreshQuote();
+              setActiveDivision('bathware');
+              if (getQuoteTotalItemCount(quote) === 0) {
+                startFreshQuote('bathware');
+              } else {
+                setActiveTab('builder');
+              }
+            }}
+            onCreateNewTilesQuote={() => {
+              setActiveDivision('tiles');
+              if (getQuoteTotalItemCount(tilesQuote) === 0) {
+                startFreshQuote('tiles');
               } else {
                 setActiveTab('builder');
               }
@@ -332,13 +385,15 @@ export function App() {
                   onClick={() => setActiveTab('builder')}
                   className={`flex items-center space-x-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                     activeTab === 'builder'
-                      ? 'bg-[#1E3A5F] text-white shadow-xs'
+                      ? activeDivision === 'tiles'
+                        ? 'bg-teal-700 text-white shadow-xs'
+                        : 'bg-[#1E3A5F] text-white shadow-xs'
                       : 'text-[#6B6864] hover:text-[#1C1B1A] hover:bg-[#F5F4F0]'
                   }`}
                 >
                   <FileText className="w-3.5 h-3.5" />
-                  <span>Quotation Editor</span>
-                  <span className="font-mono text-[11px] opacity-80">(#{quote.quoteNumber})</span>
+                  <span>{activeDivision === 'tiles' ? 'Tiles Selection Editor' : 'Bathware Quotation Editor'}</span>
+                  <span className="font-mono text-[11px] opacity-80">(#{currentDraft.quoteNumber})</span>
                   {totalItemCount > 0 && (
                     <span className="bg-[#EBF1F7] text-[#1E3A5F] text-[10px] font-mono font-bold px-1.5 py-0.2 rounded-full ml-1">
                       {totalItemCount}
@@ -367,21 +422,32 @@ export function App() {
                   title="Initialize a new blank quotation"
                 >
                   <PlusCircle className="w-3.5 h-3.5 text-[#1E3A5F]" />
-                  <span>New Blank Quote</span>
+                  <span>New {activeDivision === 'tiles' ? 'Tiles' : 'Bathware'} Quote</span>
                 </button>
               </div>
             </div>
 
             {/* Active Sub-tab View */}
             {activeTab === 'builder' ? (
-              <QuotationBuilder
-                quote={quote}
-                setQuote={setQuote}
-                showroom={showroom}
-                onSaveQuote={handleSaveQuote}
-                onRestoreVersion={handleRestoreQuoteVersion}
-                onOpenCatalog={handleOpenCatalog}
-              />
+              activeDivision === 'tiles' ? (
+                <TilesBuilder
+                  quote={tilesQuote}
+                  showroom={showroom}
+                  onChange={setTilesQuote}
+                  onSaveQuote={handleSaveQuote}
+                  onUpdatePipelineStatus={handleUpdatePipelineStatus}
+                  onShowToast={showToast}
+                />
+              ) : (
+                <QuotationBuilder
+                  quote={quote}
+                  setQuote={setQuote}
+                  showroom={showroom}
+                  onSaveQuote={handleSaveQuote}
+                  onRestoreVersion={handleRestoreQuoteVersion}
+                  onOpenCatalog={handleOpenCatalog}
+                />
+              )
             ) : (
               <QuoteHistory
                 onLoadQuote={handleLoadQuote}
@@ -394,9 +460,13 @@ export function App() {
         {/* Catalog Tab View */}
         {activeTab === 'catalog' && (
           <div className="space-y-6">
-            <ProductSearch
-              defaultDiscount={quote.defaultDiscountPercent}
-            />
+            {activeDivision === 'tiles' ? (
+              <TilesCatalogPanel />
+            ) : (
+              <ProductSearch
+                defaultDiscount={quote.defaultDiscountPercent}
+              />
+            )}
           </div>
         )}
 
@@ -435,13 +505,17 @@ export function App() {
                 <FileText className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="font-serif font-bold text-base text-[#1C1B1A]">Quotation In Progress</h3>
-                <p className="text-xs text-[#6B6864]">Quote <span className="font-mono font-semibold">#{quote.quoteNumber}</span> has {totalItemCount} item(s) across {quote.sections.length} bathroom(s)</p>
+                <h3 className="font-serif font-bold text-base text-[#1C1B1A]">
+                  {activeDivision === 'tiles' ? 'Tiles Selection In Progress' : 'Quotation In Progress'}
+                </h3>
+                <p className="text-xs text-[#6B6864]">
+                  Quote <span className="font-mono font-semibold">#{currentDraft.quoteNumber}</span> has {totalItemCount} item(s)
+                </p>
               </div>
             </div>
 
             <p className="text-xs text-[#6B6864] leading-relaxed bg-[#FAFAF9] p-3.5 rounded-lg border border-[#E7E5E2]">
-              You currently have an active quotation with {totalItemCount} item(s). Would you like to continue editing your active quote or initialize a fresh clean quotation?
+              You currently have an active {activeDivision === 'tiles' ? 'Tiles' : 'Bathware'} quotation with {totalItemCount} item(s). Would you like to continue editing it or start a fresh quotation?
             </p>
 
             <div className="flex flex-col gap-2 pt-2">
@@ -452,14 +526,14 @@ export function App() {
                 }}
                 className="w-full bg-[#1E3A5F] hover:bg-[#162D4A] text-white font-semibold py-2 px-4 rounded-lg text-xs transition-colors flex items-center justify-center space-x-2 cursor-pointer shadow-xs"
               >
-                <span>Continue Current Quote (#{quote.quoteNumber})</span>
+                <span>Continue Current Quote (#{currentDraft.quoteNumber})</span>
               </button>
 
               <button
-                onClick={startFreshQuote}
+                onClick={() => startFreshQuote(activeDivision)}
                 className="w-full bg-white hover:bg-[#F5F4F0] text-[#1C1B1A] border border-[#E7E5E2] font-semibold py-2 px-4 rounded-lg text-xs transition-colors flex items-center justify-center space-x-2 cursor-pointer shadow-xs"
               >
-                <span>Start Fresh Clean Quotation</span>
+                <span>Start Fresh {activeDivision === 'tiles' ? 'Tiles' : 'Bathware'} Quotation</span>
               </button>
 
               <button

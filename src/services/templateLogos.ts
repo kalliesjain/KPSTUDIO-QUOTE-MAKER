@@ -22,7 +22,8 @@ export const DEFAULT_TEMPLATE_LOGOS: Required<ShowroomLogos> = {
   footerLixil: logo_3_row16_col1,
   footerQutone: logo_4_row16_col4,
   footerCarysil: logo_5_row16_col4,
-  footerAddress: logo_6_row16_col4
+  footerAddress: logo_6_row16_col4,
+  tilesBanner: ''
 };
 
 export const CUSTOM_LOGOS_STORAGE_KEY = 'kp_custom_template_logos_v1';
@@ -81,7 +82,8 @@ export function getActiveTemplateLogos(showroom?: ShowroomInfo): Required<Showro
     footerLixil: fromShowroom.footerLixil || fromStorage.footerLixil || DEFAULT_TEMPLATE_LOGOS.footerLixil,
     footerQutone: fromShowroom.footerQutone || fromStorage.footerQutone || DEFAULT_TEMPLATE_LOGOS.footerQutone,
     footerCarysil: fromShowroom.footerCarysil || fromStorage.footerCarysil || DEFAULT_TEMPLATE_LOGOS.footerCarysil,
-    footerAddress: fromShowroom.footerAddress || fromStorage.footerAddress || DEFAULT_TEMPLATE_LOGOS.footerAddress
+    footerAddress: fromShowroom.footerAddress || fromStorage.footerAddress || DEFAULT_TEMPLATE_LOGOS.footerAddress,
+    tilesBanner: fromShowroom.tilesBanner || fromStorage.tilesBanner || DEFAULT_TEMPLATE_LOGOS.tilesBanner
   };
 }
 
@@ -91,5 +93,6 @@ export const TEMPLATE_LOGOS = {
   get footerLixil() { return getActiveTemplateLogos().footerLixil; },
   get footerQutone() { return getActiveTemplateLogos().footerQutone; },
   get footerCarysil() { return getActiveTemplateLogos().footerCarysil; },
-  get footerAddress() { return getActiveTemplateLogos().footerAddress; }
+  get footerAddress() { return getActiveTemplateLogos().footerAddress; },
+  get tilesBanner() { return getActiveTemplateLogos().tilesBanner; }
 };

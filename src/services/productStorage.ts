@@ -1,6 +1,7 @@
-import { GroheProduct } from '../types';
+import { GroheProduct, TilePricingUnit } from '../types';
 import { normalizeCode } from '../utils/productSearch';
 import { sanitizeProductRecord } from '../utils/productSanitizer';
+import { buildTileCatalogProduct, inferSqftPerBoxFromSize } from '../utils/tilePresets';
 import { getCachedSkuPhoto } from './productPhotoService';
 import { saveProductsToFirestore, clearAllFirestoreProducts, setCatalogLastSyncIso, clearCatalogLastSyncIso } from './firestoreService';
 import { 
@@ -323,6 +324,31 @@ export function getAllGroheProducts(): GroheProduct[] {
   }
 
   return combined;
+}
+
+export function isTileCatalogProduct(prod: GroheProduct | null | undefined): boolean {
+  if (!prod) return false;
+  return String(prod.productTypeGroup || '').toUpperCase() === 'TILES';
+}
+
+export function getBathwareProducts(): GroheProduct[] {
+  return getAllGroheProducts().filter(
+    p => !isTileCatalogProduct(p) && (!Array.isArray(p.divisions) || p.divisions.includes('bathware'))
+  );
+}
+
+/**
+ * Returns products stored once in public.products that are shared into the Tiles division
+ * (e.g. CARYSIL sinks, kitchen faucets, accessories, disposers, and appliances).
+ */
+export function getSharedProductsForTiles(): GroheProduct[] {
+  return getAllGroheProducts().filter(
+    p => !isTileCatalogProduct(p) && Array.isArray(p.divisions) && p.divisions.includes('tiles')
+  );
+}
+
+export function getTilesProducts(): GroheProduct[] {
+  return getAllGroheProducts().filter(p => isTileCatalogProduct(p));
 }
 
 /**
@@ -974,4 +1000,125 @@ export async function parseProductFile(file: File): Promise<{ products: GrohePro
   // Default to text-based CSV parser
   const text = await file.text();
   return parseCsvProductList(text, file.name);
+}
+
+/**
+ * Parses an Excel or CSV Tiles & Surfaces price list for any of the showroom's tile brands.
+ * Recognizes Size, Finish, SqFt/Box, Unit (SqFt/Piece/Bag), SKU/Design Name, MRP, and Offer Price/DP.
+ */
+export async function parseTilesProductFile(
+  file: File,
+  defaultBrand: string = 'QUTONE'
+): Promise<{ products: GroheProduct[]; count: number; errors: string[] }> {
+  const errors: string[] = [];
+  try {
+    const XLSX = await import('xlsx');
+    const buffer = await file.arrayBuffer();
+    const workbook = XLSX.read(buffer, { type: 'array' });
+    const norm = (s: string) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const parsedProducts: GroheProduct[] = [];
+
+    for (const sheetName of workbook.SheetNames) {
+      const ws = workbook.Sheets[sheetName];
+      if (!ws) continue;
+      const rows = XLSX.utils.sheet_to_json<any[]>(ws, { header: 1, defval: '' });
+      if (!rows || rows.length < 2) continue;
+
+      let headerRowIdx = 0;
+      for (let r = 0; r < Math.min(15, rows.length); r++) {
+        const line = (rows[r] || []).map(c => norm(c)).join('|');
+        if (
+          (line.includes('mrp') || line.includes('rate') || line.includes('offer') || line.includes('price')) &&
+          (line.includes('size') || line.includes('finish') || line.includes('sku') || line.includes('name') || line.includes('desc') || line.includes('design'))
+        ) {
+          headerRowIdx = r;
+          break;
+        }
+      }
+
+      const headers = (rows[headerRowIdx] || []).map(norm);
+      const findCol = (preds: ((h: string) => boolean)[]) => {
+        for (const p of preds) {
+          const i = headers.findIndex(p);
+          if (i >= 0) return i;
+        }
+        return -1;
+      };
+
+      const colBrand = findCol([h => h === 'brand' || h === 'company', h => h.includes('brand')]);
+      const colSku = findCol([h => ['sku', 'skucode', 'code', 'designcode', 'itemcode', 'artno'].includes(h), h => h.includes('sku') || h.includes('code')]);
+      const colDesc = findCol([h => ['description', 'designname', 'design', 'productname', 'itemname', 'name', 'title'].includes(h), h => h.includes('desc') || h.includes('design') || h.includes('name')]);
+      const colFinish = findCol([h => ['finish', 'surface', 'type'].includes(h), h => h.includes('finish') || h.includes('surface')]);
+      const colSize = findCol([h => ['size', 'dimension', 'dimensions', 'tilesize'].includes(h), h => h.includes('size')]);
+      const colSqft = findCol([h => ['sqftbox', 'sqftperbox', 'areabox', 'areaperbox', 'coverage', 'sqft', 'boxsqft'].includes(h), h => h.includes('sqft') || h.includes('coverage')]);
+      const colUnit = findCol([h => ['unit', 'pricingunit', 'uom'].includes(h)]);
+      const colMrp = findCol([h => ['mrp', 'listprice', 'mrpsqft'].includes(h), h => h.includes('mrp')]);
+      const colDp = findCol([h => ['offerprice', 'offer', 'dp', 'dealerprice', 'netrate', 'rate'].includes(h), h => h.includes('offer') || h.includes('rate') || h.includes('dp')]);
+
+      const cleanNum = (v: any) => {
+        if (typeof v === 'number') return isNaN(v) ? 0 : v;
+        const n = parseFloat(String(v || '').replace(/[^0-9.]/g, ''));
+        return isNaN(n) ? 0 : n;
+      };
+
+      for (let r = headerRowIdx + 1; r < rows.length; r++) {
+        const row = rows[r];
+        if (!Array.isArray(row)) continue;
+        const rawBrand = colBrand >= 0 ? String(row[colBrand] || '').trim() : '';
+        const rawSku = colSku >= 0 ? String(row[colSku] || '').trim() : '';
+        const rawDesc = colDesc >= 0 ? String(row[colDesc] || '').trim() : '';
+        const rawFinish = colFinish >= 0 ? String(row[colFinish] || '').trim() : '';
+        const rawSize = colSize >= 0 ? String(row[colSize] || '').trim() : '';
+        const rawUnitStr = colUnit >= 0 ? String(row[colUnit] || '').toLowerCase().trim() : '';
+        const mrp = colMrp >= 0 ? cleanNum(row[colMrp]) : 0;
+        const dp = colDp >= 0 ? cleanNum(row[colDp]) : 0;
+
+        if (!rawSku && !rawDesc && !rawSize) continue;
+        if (mrp <= 0 && dp <= 0) continue;
+
+        let pricingUnit: TilePricingUnit = 'sqft';
+        if (rawUnitStr.includes('bag')) pricingUnit = 'bag';
+        else if (rawUnitStr.includes('piece') || rawUnitStr.includes('pc') || rawUnitStr.includes('nos') || rawFinish.toUpperCase().includes('SINK')) pricingUnit = 'piece';
+        else if (rawFinish.toUpperCase().includes('TYPE ') || rawDesc.toUpperCase().includes('ADHESIVE')) pricingUnit = 'bag';
+
+        let sqftPerBox = colSqft >= 0 ? cleanNum(row[colSqft]) : 0;
+        if (pricingUnit === 'sqft' && sqftPerBox <= 0) {
+          sqftPerBox = inferSqftPerBoxFromSize(rawSize) || 32;
+        }
+
+        const brand = (rawBrand || defaultBrand || 'QUTONE').toUpperCase();
+        const finish = (rawFinish || 'POLISH').toUpperCase();
+        const size = rawSize || (pricingUnit === 'bag' ? '20 KG' : '1200*2400');
+        const skuCode = rawSku || `${brand.slice(0, 3)}-${r}-${size.replace(/[^0-9A-Z]/gi, '')}`;
+        const description = rawDesc || `${brand} ${finish} ${size}`;
+
+        parsedProducts.push(
+          buildTileCatalogProduct({
+            skuCode,
+            description,
+            brand,
+            finish,
+            size,
+            sqftPerBox,
+            pricingUnit,
+            mrp: mrp || dp,
+            dp: dp || mrp
+          })
+        );
+      }
+      if (parsedProducts.length > 0) break;
+    }
+
+    return {
+      products: parsedProducts,
+      count: parsedProducts.length,
+      errors: parsedProducts.length === 0 ? ['No valid tile/surface rows detected in spreadsheet.'] : errors
+    };
+  } catch (err: any) {
+    return {
+      products: [],
+      count: 0,
+      errors: [`Tiles spreadsheet import failed: ${err.message || 'Invalid file'}`]
+    };
+  }
 }

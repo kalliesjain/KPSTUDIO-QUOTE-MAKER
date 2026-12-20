@@ -1,12 +1,15 @@
-import { Quotation, SavedQuoteSummary, ShowroomInfo, QuoteVersionRecord, FollowUpEntry, PipelineStatus } from '../types';
+import { Quotation, SavedQuoteSummary, ShowroomInfo, QuoteVersionRecord, FollowUpEntry, PipelineStatus, QuoteDivision } from '../types';
 import { normalizeQuote, calculateQuoteTotals, getAllQuoteItems } from '../utils/quoteUtils';
 import { loadCustomLogosFromStorage, CUSTOM_LOGOS_STORAGE_KEY } from './templateLogos';
+import { DEFAULT_TILE_TECHNICAL_SPECS, DEFAULT_TILE_TERMS, createDefaultTileDetails } from '../utils/tilePresets';
 
 
 const QUOTES_STORAGE_KEY = 'kp_studio_saved_quotes_v1';
 const DRAFT_QUOTE_KEY = 'kp_studio_draft_quote_v1';
+const DRAFT_TILES_QUOTE_KEY = 'kp_studio_draft_tiles_quote_v1';
 const SHOWROOM_INFO_KEY = 'kp_studio_showroom_info_v1';
 const QUOTE_COUNTER_KEY = 'kp_studio_quote_counter_v1';
+const TILES_QUOTE_COUNTER_KEY = 'kp_studio_tiles_quote_counter_v1';
 
 /**
  * Safely writes to localStorage, automatically catching QuotaExceededError
@@ -51,7 +54,9 @@ export const DEFAULT_SHOWROOM_INFO: ShowroomInfo = {
     "Payment terms: 50% advance along with confirmed order, balance prior to dispatch.",
     "Goods once sold will not be taken back or exchanged unless damaged in transit.",
     "Warranty is strictly per GROHE India standard brand policy."
-  ]
+  ],
+  tileTechnicalSpecs: [...DEFAULT_TILE_TECHNICAL_SPECS],
+  tileTermsAndConditions: [...DEFAULT_TILE_TERMS]
 };
 
 export function getShowroomInfo(): ShowroomInfo {
@@ -83,26 +88,29 @@ export function saveShowroomInfo(info: ShowroomInfo): void {
   safeLocalStorageSet(SHOWROOM_INFO_KEY, JSON.stringify(info));
 }
 
-export function generateNextQuoteNumber(): string {
+export function generateNextQuoteNumber(division: QuoteDivision = 'bathware'): string {
+  const key = division === 'tiles' ? TILES_QUOTE_COUNTER_KEY : QUOTE_COUNTER_KEY;
   let counter = 101;
   try {
-    const stored = localStorage.getItem(QUOTE_COUNTER_KEY);
+    const stored = localStorage.getItem(key);
     if (stored) counter = parseInt(stored, 10) + 1;
   } catch (e) {
     console.error("Counter read error", e);
   }
-  safeLocalStorageSet(QUOTE_COUNTER_KEY, counter.toString());
-  
+  safeLocalStorageSet(key, counter.toString());
+
   const now = new Date();
   const year = now.getFullYear();
   const month = String(now.getMonth() + 1).padStart(2, '0');
-  return `KPS/${year}/${month}/${counter}`;
+  return division === 'tiles' ? `KPS/T/${year}/${month}/${counter}` : `KPS/${year}/${month}/${counter}`;
 }
 
-export function createNewQuotation(salesExec: string = ""): Quotation {
+export function createNewQuotation(salesExec: string = "", division: QuoteDivision = 'bathware'): Quotation {
+  const isTiles = division === 'tiles';
   return {
     id: `quote_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-    quoteNumber: generateNextQuoteNumber(),
+    quoteDivision: division,
+    quoteNumber: generateNextQuoteNumber(division),
     version: 1,
     versionHistory: [],
     createdAt: new Date().toISOString(),
@@ -125,11 +133,19 @@ export function createNewQuotation(salesExec: string = ""): Quotation {
       }
     ],
     items: [],
-    defaultDiscountPercent: 35, // 35% standard trade discount on GROHE MRP
+    ...(isTiles
+      ? {
+          tileItems: [],
+          tileDetails: createDefaultTileDetails()
+        }
+      : {}),
+    defaultDiscountPercent: isTiles ? 0 : 35,
     extraLumpSumDiscount: 0,
     taxRatePercent: 18,
     taxType: 'inclusive',
-    notes: "Thank you for visiting KP Studio Surat. We look forward to serving your luxury bathroom requirements.",
+    notes: isTiles
+      ? "Thank you for visiting KP Studio Surat. Tiles & Surfaces Selection Sheet."
+      : "Thank you for visiting KP Studio Surat. We look forward to serving your luxury bathroom requirements.",
     status: 'draft',
     pipelineStatus: 'Draft',
     archived: false
@@ -164,6 +180,12 @@ export function createQuoteRevision(
     revisionNote: norm.revisionNote || '',
     customerSnapshot: JSON.parse(JSON.stringify(norm.customer)),
     sectionsSnapshot: JSON.parse(JSON.stringify(norm.sections || [])),
+    ...(norm.quoteDivision === 'tiles'
+      ? {
+          tileItemsSnapshot: JSON.parse(JSON.stringify(norm.tileItems || [])),
+          tileDetailsSnapshot: norm.tileDetails ? JSON.parse(JSON.stringify(norm.tileDetails)) : undefined
+        }
+      : {}),
     defaultDiscountPercent: norm.defaultDiscountPercent,
     extraLumpSumDiscount: norm.extraLumpSumDiscount,
     taxRatePercent: norm.taxRatePercent,
@@ -215,6 +237,12 @@ export function restoreQuoteVersion(
     revisionNote: norm.revisionNote || '',
     customerSnapshot: JSON.parse(JSON.stringify(norm.customer)),
     sectionsSnapshot: JSON.parse(JSON.stringify(norm.sections || [])),
+    ...(norm.quoteDivision === 'tiles'
+      ? {
+          tileItemsSnapshot: JSON.parse(JSON.stringify(norm.tileItems || [])),
+          tileDetailsSnapshot: norm.tileDetails ? JSON.parse(JSON.stringify(norm.tileDetails)) : undefined
+        }
+      : {}),
     defaultDiscountPercent: norm.defaultDiscountPercent,
     extraLumpSumDiscount: norm.extraLumpSumDiscount,
     taxRatePercent: norm.taxRatePercent,
@@ -263,6 +291,12 @@ export function restoreQuoteVersion(
     versionHistory: history,
     customer: restoredCustomer,
     sections: restoredSections,
+    ...(targetVersionRecord.tileItemsSnapshot
+      ? { tileItems: JSON.parse(JSON.stringify(targetVersionRecord.tileItemsSnapshot)) }
+      : {}),
+    ...(targetVersionRecord.tileDetailsSnapshot
+      ? { tileDetails: JSON.parse(JSON.stringify(targetVersionRecord.tileDetailsSnapshot)) }
+      : {}),
     items: getAllQuoteItems({ ...norm, sections: restoredSections }),
     defaultDiscountPercent: restoredDefaultDiscount,
     extraLumpSumDiscount: restoredExtraLumpSum,
@@ -449,6 +483,7 @@ export function getSavedQuotes(): SavedQuoteSummary[] {
 
       return {
         id: q.id,
+        quoteDivision: q.quoteDivision || 'bathware',
         quoteNumber: q.quoteNumber,
         version: q.version || 1,
         revisionNote: q.revisionNote || '',
@@ -641,5 +676,28 @@ export function saveDraftQuote(quote: Quotation): void {
     safeLocalStorageSet(DRAFT_QUOTE_KEY, JSON.stringify(normalizeQuote(quote)));
   } catch (e) {
     console.error("Error saving draft", e);
+  }
+}
+
+export function getDraftTilesQuote(): Quotation {
+  try {
+    const data = typeof window !== 'undefined' ? localStorage.getItem(DRAFT_TILES_QUOTE_KEY) : null;
+    if (data) {
+      return normalizeQuote({ ...JSON.parse(data), quoteDivision: 'tiles' });
+    }
+  } catch (e) {
+    console.error("Error loading tiles draft", e);
+  }
+  return createNewQuotation("", 'tiles');
+}
+
+export function saveDraftTilesQuote(quote: Quotation): void {
+  try {
+    safeLocalStorageSet(
+      DRAFT_TILES_QUOTE_KEY,
+      JSON.stringify(normalizeQuote({ ...quote, quoteDivision: 'tiles' }))
+    );
+  } catch (e) {
+    console.error("Error saving tiles draft", e);
   }
 }

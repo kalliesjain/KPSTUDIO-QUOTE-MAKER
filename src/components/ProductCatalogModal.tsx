@@ -17,7 +17,7 @@ import { GroheProduct, QuoteSection } from '../types';
 import { searchMatchProduct } from '../utils/productSearch';
 import { formatInrPrice } from '../utils/productSanitizer';
 import { 
-  getAllGroheProducts, 
+  getBathwareProducts, 
   saveImportedProducts, 
   getImportedProducts, 
   parseCsvProductList,
@@ -58,15 +58,15 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
   const [importCountMsg, setImportCountMsg] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [showCustomItemModal, setShowCustomItemModal] = useState(false);
-  const [catalogProducts, setCatalogProducts] = useState<GroheProduct[]>(getAllGroheProducts);
+  const [catalogProducts, setCatalogProducts] = useState<GroheProduct[]>(getBathwareProducts);
   const [targetSectionId, setTargetSectionId] = useState<string>(
     initialTargetSectionId || (sections[0]?.id ?? '')
   );
 
   // Subscribe to real-time updates from Firestore or local cache
   useEffect(() => {
-    const unsub = subscribeToProductsUpdate((updated) => {
-      setCatalogProducts(updated);
+    const unsub = subscribeToProductsUpdate(() => {
+      setCatalogProducts(getBathwareProducts());
     });
     return () => unsub();
   }, []);

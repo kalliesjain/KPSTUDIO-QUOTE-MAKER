@@ -5,6 +5,42 @@ import { optimizeProductImage, ImageOptimizationResult } from '../utils/imageOpt
 
 const LOCAL_PHOTOS_KEY = 'kp_studio_sku_photos_cache_v2';
 const MISSING_PHOTOS_SESSION_KEY = 'kp_missing_sku_photos_v1';
+export const PRODUCT_PHOTOS_BUCKET = 'product-photos';
+
+/**
+ * Compresses any image File/Blob (e.g. tile swatch or pasted screenshot) and uploads it
+ * to the Supabase Storage `product-photos` bucket, returning its public HTTPS CDN URL.
+ */
+export async function uploadTileImageToStorage(
+  rawFile: File | Blob,
+  hintKey?: string
+): Promise<string> {
+  const optimized = await optimizeProductImage(rawFile, {
+    maxWidth: 900,
+    maxHeight: 900,
+    quality: 0.84,
+    format: 'image/jpeg',
+    backgroundColor: '#FFFFFF'
+  });
+
+  const safeHint = sanitizeSkuForPath(hintKey || `TILE_${Date.now()}`).slice(0, 60);
+  const storagePath = `tiles/${safeHint}_${Date.now()}.jpg`;
+
+  const { error } = await supabase.storage
+    .from(PRODUCT_PHOTOS_BUCKET)
+    .upload(storagePath, optimized.blob, {
+      contentType: 'image/jpeg',
+      cacheControl: '31536000',
+      upsert: true
+    });
+
+  if (error) {
+    throw error;
+  }
+
+  const { data } = supabase.storage.from(PRODUCT_PHOTOS_BUCKET).getPublicUrl(storagePath);
+  return data.publicUrl;
+}
 
 // In-memory cache of SKU -> Photo URL / Data for instant 0ms lookup
 let inMemoryPhotoMap: Record<string, string> = {};
@@ -127,7 +163,7 @@ export async function fetchSkuPhoto(skuCode: string): Promise<string | undefined
         if (error) throw error;
 
         if (data) {
-          const photoUrl = data.photo_data || data.image_url;
+          const photoUrl = data.image_url || data.photo_data;
           if (photoUrl) {
             missingPhotoSkus.delete(cleanSku);
             setCachedSkuPhoto(skuCode, photoUrl);
@@ -179,7 +215,7 @@ export async function preloadSkuPhotos(skuCodes: string[]): Promise<void> {
 
       const foundKeys = new Set<string>();
       (data || []).forEach((row: any) => {
-        const url = row.photo_data || row.image_url;
+        const url = row.image_url || row.photo_data;
         if (url) {
           foundKeys.add(row.sku_key);
           missingPhotoSkus.delete(row.sku_key);
@@ -318,24 +354,39 @@ export async function uploadSkuPhoto(
       reductionPercentage: optimizedResult.reductionPercentage
     };
 
-    const dataUrl = await blobToDataUrl(optimizedResult.blob);
-
     onProgress?.({
       stage: 'uploading',
-      percent: 65,
-      message: `Saving to Supabase Cloud (${stats.optimizedSize})...`,
+      percent: 60,
+      message: `Uploading to Supabase Storage (${stats.optimizedSize})...`,
       stats
     });
 
     const nowIso = new Date().toISOString();
     const upperSku = skuCode.trim().toUpperCase();
+    const storagePath = `skus/${cleanSku}.jpg`;
 
+    let uploadedUrl = '';
     const cloudWriteOperation = async () => {
+      const { error: storageErr } = await supabase.storage
+        .from(PRODUCT_PHOTOS_BUCKET)
+        .upload(storagePath, optimizedResult.blob, {
+          contentType: 'image/jpeg',
+          cacheControl: '31536000',
+          upsert: true
+        });
+      if (storageErr) throw storageErr;
+
+      const { data: pubData } = supabase.storage
+        .from(PRODUCT_PHOTOS_BUCKET)
+        .getPublicUrl(storagePath);
+      uploadedUrl = `${pubData.publicUrl}?v=${Date.now()}`;
+
       const { error: photoErr } = await supabase.from('product_photos').upsert(
         {
           sku_key: cleanSku,
           sku_code: upperSku,
-          photo_data: dataUrl,
+          image_url: uploadedUrl,
+          photo_data: null,
           uploaded_by: userIdentifier,
           size_bytes: optimizedResult.optimizedSize,
           updated_at: nowIso
@@ -347,6 +398,7 @@ export async function uploadSkuPhoto(
       const productPayload: Record<string, any> = {
         doc_id: cleanSku,
         sku_code: upperSku,
+        image_url: uploadedUrl,
         has_photo: true,
         updated_at: nowIso,
         photo_uploaded_by: userIdentifier,
@@ -372,18 +424,18 @@ export async function uploadSkuPhoto(
     await Promise.race([
       cloudWriteOperation(),
       new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Cloud sync timed out after 12 seconds. Please check your connection.')), 12000)
+        setTimeout(() => reject(new Error('Cloud sync timed out after 15 seconds. Please check your connection.')), 15000)
       )
     ]);
 
     missingPhotoSkus.delete(cleanSku);
     persistMissingPhotoSkus();
-    setCachedSkuPhoto(skuCode, dataUrl);
+    setCachedSkuPhoto(skuCode, uploadedUrl);
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('sku-photo-updated', {
-          detail: { skuCode: upperSku, cleanSku, imageUrl: dataUrl }
+          detail: { skuCode: upperSku, cleanSku, imageUrl: uploadedUrl }
         })
       );
     }
@@ -391,13 +443,13 @@ export async function uploadSkuPhoto(
     onProgress?.({
       stage: 'complete',
       percent: 100,
-      message: 'Photo saved & shared to team cloud!',
+      message: 'Photo saved to Supabase Storage & shared to team!',
       stats
     });
 
     return {
       success: true,
-      imageUrl: dataUrl,
+      imageUrl: uploadedUrl,
       stats
     };
   } catch (err: any) {
@@ -432,6 +484,11 @@ export async function deleteSkuPhoto(skuCode: string): Promise<boolean> {
   const cleanSku = sanitizeSkuForPath(skuCode);
 
   try {
+    await supabase.storage
+      .from(PRODUCT_PHOTOS_BUCKET)
+      .remove([`skus/${cleanSku}.jpg`, `skus/${cleanSku}.png`, `skus/${cleanSku}.webp`])
+      .catch(() => {});
+
     await supabase
       .from('product_photos')
       .delete()

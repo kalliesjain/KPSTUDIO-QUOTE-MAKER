@@ -1,3 +1,85 @@
+export type QuoteDivision = 'bathware' | 'tiles';
+
+export type TilePricingUnit = 'sqft' | 'piece' | 'bag';
+
+export type TileQuoteMode = 'with_qty' | 'selection_only';
+
+export interface TileProduct {
+  skuCode: string;
+  brand: string;
+  collection: string;
+  designName: string;
+  size: string;
+  finish: string;
+  pricingUnit: TilePricingUnit;
+  sqftPerBox: number;
+  piecesPerBox?: number | null;
+  msp: number;
+  lendingCost: number;
+  imageUrl?: string;
+  status?: string;
+  uploadedBy?: string;
+  updatedAt?: string;
+}
+
+export interface TileQuoteItem {
+  id: string;
+  skuCode?: string;
+  designName?: string; // e.g. 'PATAGONIA BINACO' — always shown in editor, toggleable in client exports
+  brand?: string;
+  imageUrl?: string;
+  finish: string;
+  size: string;
+  areaOfApplication: string;
+  pricingUnit: TilePricingUnit;
+  sqftPerBox: number;
+  customSqftLabel?: string; // e.g. '24x18x8' shown in TOTAL SQFT cell for sinks/pieces
+  mrp: number;
+  offerPrice: number;
+  boxesOrQty: number;
+  requiredAreaSqft?: number;
+  wastagePercent?: number;
+  notes?: string;
+}
+
+export interface TilesPdfExportOptions {
+  showSerialNumberColumn: boolean;
+  showImageColumn: boolean;
+  showTileNameColumn: boolean;
+  showBrandColumn: boolean;
+  showFinishColumn: boolean;
+  showSizeColumn: boolean;
+  showAreaColumn: boolean;
+  showMrpColumn: boolean;
+  showOfferRateColumn: boolean;
+  showQtyAndSqftColumns: boolean;
+  showTotalColumn: boolean;
+  selectedSizes?: string[];
+  includeHeaderFooterLogos: boolean;
+  includeGrandTotalRow: boolean;
+  showTopBanner: boolean;
+  brandHeader?: string;
+}
+
+export interface TileExtraCharge {
+  id: string;
+  label: string;
+  amount: number;
+}
+
+export interface TileQuoteDetails {
+  quoteMode?: TileQuoteMode; // 'with_qty' = BOQ w/ Boxes & Totals | 'selection_only' = Shortlist Rate Sheet (No Qty)
+  hideDesignNameInExport?: boolean; // Anti-bargain privacy: hides Tile Design Name from client PDF/Excel
+  hideBrandInExport?: boolean;      // Anti-bargain privacy: hides Brand name/logo from client PDF/Excel
+  brandHeader?: string; // e.g. 'QUTONE | Luxuria SURAT'
+  showTopBanner?: boolean;
+  reference?: string;
+  architectPhone?: string;
+  extraCharges: TileExtraCharge[];
+  technicalSpecs?: string[];
+  termsAndConditions?: string[];
+}
+
 export type PipelineStatus = 'Draft' | 'Hot Lead' | 'Warm Lead' | 'Cold Lead' | 'Won' | 'Lost';
 
 export type FollowUpChannel =
@@ -36,6 +118,7 @@ export interface GroheProduct {
   imageUrl?: string;
   hasPhoto?: boolean;
   features?: string[];
+  divisions?: QuoteDivision[]; // e.g. ['bathware'] or ['bathware', 'tiles'] for shared brands like CARYSIL
   uploadedBy?: string;
   updatedAt?: string;
 }
@@ -93,6 +176,7 @@ export interface ShowroomLogos {
   footerQutone?: string;  // Footer Center-Left: QUTONE
   footerCarysil?: string; // Footer Center-Right: CARYSIL
   footerAddress?: string; // Footer Right: KP Studio Address Block
+  tilesBanner?: string;   // Optional custom architectural banner for Tiles Selection Sheet
 }
 
 export interface ShowroomInfo {
@@ -104,6 +188,8 @@ export interface ShowroomInfo {
   email: string;
   gstin?: string;
   termsAndConditions: string[];
+  tileTechnicalSpecs?: string[];
+  tileTermsAndConditions?: string[];
   customLogos?: ShowroomLogos;
 }
 
@@ -122,6 +208,8 @@ export interface QuoteVersionRecord {
   customerSnapshot?: CustomerDetails;
   sectionsSnapshot: QuoteSection[];
   itemsSnapshot?: QuoteItem[]; // for backward compatibility
+  tileItemsSnapshot?: TileQuoteItem[];
+  tileDetailsSnapshot?: TileQuoteDetails;
   defaultDiscountPercent?: number;
   extraLumpSumDiscount?: number;
   taxRatePercent?: number;
@@ -131,6 +219,7 @@ export interface QuoteVersionRecord {
 
 export interface Quotation {
   id: string;
+  quoteDivision?: QuoteDivision; // 'bathware' (default) | 'tiles'
   quoteNumber: string;
   version: number; // Current version, defaults to 1
   revisionNote?: string; // Optional reason/label for current revision
@@ -145,6 +234,8 @@ export interface Quotation {
   customer: CustomerDetails;
   sections: QuoteSection[]; // Organized by bathroom sections
   items?: QuoteItem[]; // Legacy flat items support
+  tileItems?: TileQuoteItem[];
+  tileDetails?: TileQuoteDetails;
   defaultDiscountPercent: number; // e.g. 35% or custom
   extraLumpSumDiscount: number;
   taxRatePercent: number; // 18% GST typical for sanitaryware in India
@@ -162,6 +253,7 @@ export interface Quotation {
 
 export interface SavedQuoteSummary {
   id: string;
+  quoteDivision?: QuoteDivision;
   quoteNumber: string;
   version: number;
   revisionNote?: string;

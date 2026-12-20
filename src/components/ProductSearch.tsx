@@ -22,7 +22,7 @@ import { GroheProduct } from '../types';
 import { searchMatchProduct } from '../utils/productSearch';
 import { formatInrPrice } from '../utils/productSanitizer';
 import { 
-  getAllGroheProducts, 
+  getBathwareProducts, 
   saveImportedProducts, 
   getImportedProducts, 
   clearImportedProducts, 
@@ -72,12 +72,12 @@ export const ProductSearch: React.FC<ProductSearchProps> = ({
   // Quick feedback toast
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Reactive product catalog state
-  const [catalogProducts, setCatalogProducts] = useState<GroheProduct[]>(getAllGroheProducts);
+  // Reactive product catalog state (Bathware only — Tiles stay separate in Tiles & Surfaces)
+  const [catalogProducts, setCatalogProducts] = useState<GroheProduct[]>(getBathwareProducts);
 
   useEffect(() => {
-    const unsub = subscribeToProductsUpdate((updated) => {
-      setCatalogProducts(updated);
+    const unsub = subscribeToProductsUpdate(() => {
+      setCatalogProducts(getBathwareProducts());
       setFirestoreCount(getFirestoreProductsCache().length);
     });
     return () => unsub();

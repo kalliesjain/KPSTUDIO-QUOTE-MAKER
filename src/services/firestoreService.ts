@@ -92,6 +92,7 @@ function mapRowToGroheProduct(row: any): GroheProduct {
     imageUrl: row.image_url || undefined,
     hasPhoto: Boolean(row.has_photo),
     features: Array.isArray(row.features) ? row.features : undefined,
+    divisions: Array.isArray(row.divisions) ? row.divisions : undefined,
     uploadedBy: row.uploaded_by || undefined,
     updatedAt: row.updated_at || undefined
   };
@@ -117,6 +118,7 @@ function mapGroheProductToRow(prod: GroheProduct, uploadedBy: string, timestamp:
     image_url: prod.imageUrl || null,
     has_photo: Boolean(prod.hasPhoto),
     features: Array.isArray(prod.features) ? prod.features : [],
+    ...(Array.isArray(prod.divisions) && prod.divisions.length > 0 ? { divisions: prod.divisions } : {}),
     uploaded_by: prod.uploadedBy || uploadedBy,
     updated_at: prod.updatedAt || timestamp
   };
@@ -391,12 +393,13 @@ export async function auditAndCleanFirestoreProducts(): Promise<CatalogAuditResu
 
       const { clean, wasCorrupted, reason } = sanitizeProductRecord(data);
 
+      const isTileRow = String(row.product_type_group || '').toUpperCase() === 'TILES';
       const docIdIsCorrupted =
         docId.startsWith('_') ||
         docId.includes(',') ||
         docId.startsWith('ITEM-') ||
         docId.includes('Selection') ||
-        docId.length > 30;
+        (!isTileRow && docId.length > 30);
 
       if (wasCorrupted || docIdIsCorrupted) {
         result.corruptedFound++;
@@ -657,6 +660,7 @@ function mapQuotationRowToSummary(row: any): SavedQuoteSummary {
 
   return {
     id: row.id,
+    quoteDivision: row.division === 'tiles' || row.quoteDivision === 'tiles' || q.quoteDivision === 'tiles' ? 'tiles' : 'bathware',
     quoteNumber: row.quote_number || q.quoteNumber || 'KPS/DRAFT',
     version: row.version || q.version || 1,
     revisionNote: row.revision_note ?? q.revisionNote ?? '',
@@ -697,7 +701,7 @@ export function subscribeToQuotations(callback: (quotes: SavedQuoteSummary[]) =>
       const { data, error } = await supabase
         .from('quotations')
         .select(
-          'id, quote_number, version, revision_note, customer_name, customer_phone, architect_name, project_address, total_amount, total_mrp, item_count, sales_executive, user_id, user_email, status, pipeline_status, archived, next_follow_up_date, last_follow_up_at, last_follow_up_note, last_follow_up_by, created_at, updated_at, versionHistory:payload->versionHistory, followUps:payload->followUps'
+          'id, division, quote_number, version, revision_note, customer_name, customer_phone, architect_name, project_address, total_amount, total_mrp, item_count, sales_executive, user_id, user_email, status, pipeline_status, archived, next_follow_up_date, last_follow_up_at, last_follow_up_note, last_follow_up_by, created_at, updated_at, quoteDivision:payload->>quoteDivision, versionHistory:payload->versionHistory, followUps:payload->followUps'
         )
         .order('updated_at', { ascending: false });
 
@@ -992,6 +996,7 @@ export async function saveQuotationToFirestore(
 
   const row = {
     id: finalQuote.id,
+    division: finalQuote.quoteDivision === 'tiles' ? 'tiles' : 'bathware',
     quote_number: finalQuote.quoteNumber || 'KPS/DRAFT',
     version: finalQuote.version || 1,
     revision_note: finalQuote.revisionNote || '',

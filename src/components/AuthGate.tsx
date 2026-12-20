@@ -161,7 +161,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
                   Team Cloud
                 </span>
               </div>
-              <p className="text-xs text-slate-300">GROHE & LIXIL Luxury Bathware Portal</p>
+              <p className="text-xs text-slate-300">Bathware, Tiles &amp; Surfaces Portal</p>
             </div>
           </div>
 
