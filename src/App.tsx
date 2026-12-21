@@ -1,16 +1,24 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { FileText, History, PlusCircle } from 'lucide-react';
 import { Navbar } from './components/Navbar';
 import { WelcomePage } from './components/WelcomePage';
 import { ProductSearch } from './components/ProductSearch';
 import { QuotationBuilder } from './components/QuotationBuilder';
-import { TilesBuilder } from './components/TilesBuilder';
-import { TilesCatalogPanel } from './components/TilesCatalogPanel';
-import { QuoteHistory } from './components/QuoteHistory';
-import { ProductCatalogModal } from './components/ProductCatalogModal';
-import { ShowroomSettingsModal } from './components/ShowroomSettingsModal';
-import { UserManagement } from './components/UserManagement';
 import { BrandLogosFooter } from './components/BrandLogosFooter';
+
+const TilesBuilder = lazy(() => import('./components/TilesBuilder').then(m => ({ default: m.TilesBuilder })));
+const TilesCatalogPanel = lazy(() => import('./components/TilesCatalogPanel').then(m => ({ default: m.TilesCatalogPanel })));
+const QuoteHistory = lazy(() => import('./components/QuoteHistory').then(m => ({ default: m.QuoteHistory })));
+const ProductCatalogModal = lazy(() => import('./components/ProductCatalogModal').then(m => ({ default: m.ProductCatalogModal })));
+const ShowroomSettingsModal = lazy(() => import('./components/ShowroomSettingsModal').then(m => ({ default: m.ShowroomSettingsModal })));
+const UserManagement = lazy(() => import('./components/UserManagement').then(m => ({ default: m.UserManagement })));
+
+const TabLoadingFallback = () => (
+  <div className="py-16 text-center text-xs font-mono text-[#6B6864]">
+    <div className="inline-block w-5 h-5 border-2 border-[#1E3A5F] border-t-transparent rounded-full animate-spin mb-2" />
+    <div>Loading workspace...</div>
+  </div>
+);
 import { Quotation, QuoteItem, GroheProduct, ShowroomInfo, QuoteVersionRecord, QuoteDivision, PipelineStatus } from './types';
 import { 
   getDraftQuote, 
@@ -430,14 +438,16 @@ export function App() {
             {/* Active Sub-tab View */}
             {activeTab === 'builder' ? (
               activeDivision === 'tiles' ? (
-                <TilesBuilder
-                  quote={tilesQuote}
-                  showroom={showroom}
-                  onChange={setTilesQuote}
-                  onSaveQuote={handleSaveQuote}
-                  onUpdatePipelineStatus={handleUpdatePipelineStatus}
-                  onShowToast={showToast}
-                />
+                <Suspense fallback={<TabLoadingFallback />}>
+                  <TilesBuilder
+                    quote={tilesQuote}
+                    showroom={showroom}
+                    onChange={setTilesQuote}
+                    onSaveQuote={handleSaveQuote}
+                    onUpdatePipelineStatus={handleUpdatePipelineStatus}
+                    onShowToast={showToast}
+                  />
+                </Suspense>
               ) : (
                 <QuotationBuilder
                   quote={quote}
@@ -449,10 +459,12 @@ export function App() {
                 />
               )
             ) : (
-              <QuoteHistory
-                onLoadQuote={handleLoadQuote}
-                showroom={showroom}
-              />
+              <Suspense fallback={<TabLoadingFallback />}>
+                <QuoteHistory
+                  onLoadQuote={handleLoadQuote}
+                  showroom={showroom}
+                />
+              </Suspense>
             )}
           </div>
         )}
@@ -461,7 +473,9 @@ export function App() {
         {activeTab === 'catalog' && (
           <div className="space-y-6">
             {activeDivision === 'tiles' ? (
-              <TilesCatalogPanel />
+              <Suspense fallback={<TabLoadingFallback />}>
+                <TilesCatalogPanel />
+              </Suspense>
             ) : (
               <ProductSearch
                 defaultDiscount={quote.defaultDiscountPercent}
@@ -472,29 +486,37 @@ export function App() {
 
         {/* Settings View */}
         {activeTab === 'settings' && (
-          <ShowroomSettingsModal
-            showroom={showroom}
-            onSaveShowroom={handleSaveShowroom}
-          />
+          <Suspense fallback={<TabLoadingFallback />}>
+            <ShowroomSettingsModal
+              showroom={showroom}
+              onSaveShowroom={handleSaveShowroom}
+            />
+          </Suspense>
         )}
 
         {/* User Management & Approvals View */}
         {activeTab === 'users' && (
-          <UserManagement />
+          <Suspense fallback={<TabLoadingFallback />}>
+            <UserManagement />
+          </Suspense>
         )}
 
       </main>
 
 
       {/* Floating Catalog Selection Modal */}
-      <ProductCatalogModal
-        isOpen={catalogModalOpen}
-        onClose={() => setCatalogModalOpen(false)}
-        onAddItem={handleAddItem}
-        defaultDiscount={quote.defaultDiscountPercent}
-        sections={quote.sections}
-        initialTargetSectionId={targetCatalogSectionId}
-      />
+      {catalogModalOpen && (
+        <Suspense fallback={null}>
+          <ProductCatalogModal
+            isOpen={catalogModalOpen}
+            onClose={() => setCatalogModalOpen(false)}
+            onAddItem={handleAddItem}
+            defaultDiscount={quote.defaultDiscountPercent}
+            sections={quote.sections}
+            initialTargetSectionId={targetCatalogSectionId}
+          />
+        </Suspense>
+      )}
 
       {/* New Quote Confirmation / Choice Modal */}
       {showNewQuoteModal && (

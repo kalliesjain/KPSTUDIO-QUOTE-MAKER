@@ -681,7 +681,7 @@ export const ProductSearch: React.FC<ProductSearchProps> = ({
                           product.brand.toUpperCase().includes('AMERICAN')
                             ? 'bg-amber-100 text-amber-900 border-amber-200'
                             : product.brand.toUpperCase().includes('ASTRAL')
-                            ? 'bg-teal-100 text-teal-900 border-teal-200'
+                            ? 'bg-[#EAF3ED] text-[#2E5E42] border-[#CBE2D4]'
                             : product.brand.toUpperCase().includes('GROHE')
                             ? 'bg-blue-100 text-blue-900 border-blue-200'
                             : 'bg-purple-100 text-purple-900 border-purple-200'
@@ -833,7 +833,7 @@ export const ProductSearch: React.FC<ProductSearchProps> = ({
                         key={brandName}
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border ${
                           isAstral 
-                            ? 'bg-teal-100 text-teal-900 border-teal-300'
+                            ? 'bg-[#EAF3ED] text-[#2E5E42] border-[#CBE2D4]'
                             : isAmStd 
                             ? 'bg-amber-100 text-amber-900 border-amber-300'
                             : isGrohe
@@ -923,7 +923,7 @@ export const ProductSearch: React.FC<ProductSearchProps> = ({
                         </span>
                         <span className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold uppercase shrink-0 border ${
                           isAstral
-                            ? 'bg-teal-100 text-teal-900 border-teal-200'
+                            ? 'bg-[#EAF3ED] text-[#2E5E42] border-[#CBE2D4]'
                             : isAmStd
                             ? 'bg-amber-100 text-amber-900 border-amber-200'
                             : isGrohe

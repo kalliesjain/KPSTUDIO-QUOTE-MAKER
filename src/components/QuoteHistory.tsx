@@ -26,7 +26,10 @@ import {
   Layers,
   Briefcase,
   ArrowUpDown,
-  ChevronRight
+  ChevronRight,
+  Copy,
+  MessageCircle,
+  ChevronDown
 } from 'lucide-react';
 import {
   SavedQuoteSummary,
@@ -42,7 +45,8 @@ import {
   deleteQuotation,
   archiveQuotation as archiveQuotationLocal,
   updateQuotationPipelineStatus as updateQuotationPipelineStatusLocal,
-  addFollowUpToQuotationLocal
+  addFollowUpToQuotationLocal,
+  createNewQuotation
 } from '../services/storage';
 import {
   subscribeToQuotations,
@@ -53,10 +57,6 @@ import {
   addFollowUpToQuotationInFirestore,
   getCachedCloudQuotes
 } from '../services/firestoreService';
-import { exportQuotationToPdf } from '../services/pdfExport';
-import { exportQuotationToExcel } from '../services/excelExport';
-import { exportTilesQuotationToPdf } from '../services/tilesPdfExport';
-import { exportTilesQuotationToExcel } from '../services/tilesExcelExport';
 import { useAuth } from '../context/AuthContext';
 import { PipelineStatusSelector } from './PipelineStatusSelector';
 import { PIPELINE_STATUSES, normalizePipelineStatus } from '../utils/pipelineUtils';
@@ -93,6 +93,9 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
   const [divisionFilter, setDivisionFilter] = useState<'all' | 'bathware' | 'tiles'>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'mine'>('all');
+  const [executiveFilter, setExecutiveFilter] = useState<string>('all');
+  const [visibleCount, setVisibleCount] = useState<number>(30);
+  const [showUnscheduledFollowUps, setShowUnscheduledFollowUps] = useState<boolean>(false);
 
   // Modals, Drawer & Action States
   const [permanentDeleteId, setPermanentDeleteId] = useState<string | null>(null);
@@ -193,6 +196,15 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
     };
   }, [activeQuotes]);
 
+  const executiveOptions = useMemo(() => {
+    const names = new Set<string>();
+    displayedQuotesPool.forEach(q => {
+      const n = (q.salesExecutive || '').trim();
+      if (n) names.add(n);
+    });
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [displayedQuotesPool]);
+
   const filteredQuotes = useMemo(() => {
     const list = displayedQuotesPool.filter(q => {
       if (divisionFilter !== 'all') {
@@ -202,6 +214,12 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
 
       if (filterMode === 'mine' && currentUser) {
         if (q.userId && q.userId !== currentUser.uid && q.userEmail !== currentUser.email) {
+          return false;
+        }
+      }
+
+      if (executiveFilter !== 'all') {
+        if ((q.salesExecutive || '').trim().toLowerCase() !== executiveFilter.toLowerCase()) {
           return false;
         }
       }
@@ -255,12 +273,17 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
     displayedQuotesPool,
     divisionFilter,
     filterMode,
+    executiveFilter,
     selectedStatusFilter,
     onlyDueFollowUps,
     searchTerm,
     currentUser,
     sortBy
   ]);
+
+  useEffect(() => {
+    setVisibleCount(30);
+  }, [activeTab, divisionFilter, filterMode, executiveFilter, selectedStatusFilter, onlyDueFollowUps, searchTerm, sortBy]);
 
   // Group filtered quotes by client phone/name for "By Client" view
   const clientGroups = useMemo(() => {
@@ -501,6 +524,59 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
     }
   };
 
+  const handleClone = async (id: string) => {
+    let source: Quotation | null = null;
+    if (currentUser) {
+      source = await loadQuotationFromFirestore(id);
+    }
+    if (!source) {
+      source = loadFullQuotation(id);
+    }
+    if (!source) {
+      showTemporaryNotice('Could not load quotation to clone.', 'error');
+      return;
+    }
+    const now = new Date().toISOString();
+    const cloned: Quotation = {
+      ...source,
+      id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      quoteNumber: createNewQuotation().quoteNumber,
+      version: 1,
+      revisionNote: `Cloned from #${source.quoteNumber}`,
+      originalQuoteId: undefined,
+      versionHistory: [],
+      createdAt: now,
+      updatedAt: now,
+      status: 'draft',
+      pipelineStatus: 'Draft',
+      archived: false,
+      followUps: [],
+      nextFollowUpDate: '',
+      lastFollowUpAt: '',
+      lastFollowUpNote: '',
+      lastFollowUpBy: '',
+      salesExecutive: authorName || source.salesExecutive,
+      userId: currentUser?.uid || source.userId,
+      userEmail: authorEmail || source.userEmail
+    };
+    onLoadQuote(cloned);
+    showTemporaryNotice(`Cloned #${source.quoteNumber} into a fresh draft (#${cloned.quoteNumber}).`, 'success');
+  };
+
+  const getCleanPhoneDigits = (phone?: string) => {
+    const digits = (phone || '').replace(/\D/g, '');
+    if (digits.length < 7) return '';
+    return digits.length === 10 ? `91${digits}` : digits;
+  };
+
+  const getWhatsAppUrl = (q: SavedQuoteSummary) => {
+    const phoneDigits = getCleanPhoneDigits(q.customerPhone);
+    const msg = encodeURIComponent(
+      `Hello ${q.customerName || 'Sir/Madam'}, sharing a quick update regarding your KP Studio quotation #${q.quoteNumber} (₹${q.totalAmount.toLocaleString('en-IN')}). Please let us know a convenient time to discuss.`
+    );
+    return phoneDigits ? `https://wa.me/${phoneDigits}?text=${msg}` : `https://wa.me/?text=${msg}`;
+  };
+
   const handleExportPdf = async (id: string) => {
     if (exportingPdfId) return;
     setExportingPdfId(id);
@@ -517,8 +593,10 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
         return;
       }
       if (target.quoteDivision === 'tiles') {
+        const { exportTilesQuotationToPdf } = await import('../services/tilesPdfExport');
         await exportTilesQuotationToPdf(target, showroom);
       } else {
+        const { exportQuotationToPdf } = await import('../services/pdfExport');
         await exportQuotationToPdf(target, showroom);
       }
     } catch (err: any) {
@@ -545,8 +623,10 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
         return;
       }
       if (target.quoteDivision === 'tiles') {
+        const { exportTilesQuotationToExcel } = await import('../services/tilesExcelExport');
         await exportTilesQuotationToExcel(target, showroom);
       } else {
+        const { exportQuotationToExcel } = await import('../services/excelExport');
         await exportQuotationToExcel(target, showroom);
       }
     } catch (err: any) {
@@ -627,6 +707,15 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
         title="Log Follow-Up"
       >
         <MessageSquarePlus className="w-3.5 h-3.5" />
+      </button>
+
+      <button
+        type="button"
+        onClick={() => handleClone(q.id)}
+        className="p-1.5 text-[#6B6864] hover:text-[#1E3A5F] hover:bg-[#EBF1F7] rounded-lg transition-colors cursor-pointer"
+        title="Clone into a new draft quote"
+      >
+        <Copy className="w-3.5 h-3.5" />
       </button>
 
       <button
@@ -731,333 +820,241 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
         </div>
       )}
 
-      {/* Header & Active/Archived Switcher */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E7E5E2]">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
+      {/* Bar 1: Header + Compact Pipeline Stage Strip */}
+      <div className="space-y-3 pb-4 border-b border-[#E7E5E2]">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="text-lg font-serif font-bold text-[#1C1B1A] flex items-center gap-2">
               <History className="w-4 h-4 text-[#1E3A5F]" />
               <span>Saved Quotations &amp; Pipeline</span>
             </h2>
             {currentUser ? (
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-medium bg-[#EAF3ED] text-[#2E5E42] border border-[#CBE2D4]">
-                <Cloud className="w-3 h-3 text-[#3F7D58]" /> Cloud Sync Active
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono font-medium bg-[#EAF3ED] text-[#2E5E42] border border-[#CBE2D4]">
+                <Cloud className="w-3 h-3 text-[#3F7D58]" /> Synced
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-medium bg-[#FAFAF9] text-[#6B6864] border border-[#E7E5E2]">
-                <HardDrive className="w-3 h-3 text-[#9A9792]" /> Local Storage
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono font-medium bg-[#FAFAF9] text-[#6B6864] border border-[#E7E5E2]">
+                <HardDrive className="w-3 h-3 text-[#9A9792]" /> Local
+              </span>
+            )}
+            {activeTab === 'active' && (
+              <span className="text-xs text-[#6B6864] font-mono">
+                • ₹{pipelineMetrics.totalActiveValuation.toLocaleString('en-IN')} active
               </span>
             )}
           </div>
-          <p className="text-xs text-[#6B6864] mt-0.5">
-            Clean latest-version view • Click any quote or version badge to inspect past revisions &amp; log team follow-ups.
-          </p>
-        </div>
 
-        <div className="flex items-center bg-[#FAFAF9] p-1 rounded-xl border border-[#E7E5E2] self-start sm:self-auto">
-          <button
-            type="button"
-            onClick={() => setActiveTab('active')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
-              activeTab === 'active'
-                ? 'bg-white text-[#1E3A5F] shadow-xs border border-[#E7E5E2]'
-                : 'text-[#6B6864] hover:text-[#1C1B1A]'
-            }`}
-          >
-            <span>Active Proposals</span>
-            <span
-              className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full font-bold ${
+          <div className="flex items-center bg-[#FAFAF9] p-1 rounded-xl border border-[#E7E5E2] self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setActiveTab('active')}
+              className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
                 activeTab === 'active'
-                  ? 'bg-[#EBF1F7] text-[#1E3A5F]'
-                  : 'bg-[#E7E5E2] text-[#6B6864]'
+                  ? 'bg-white text-[#1E3A5F] shadow-xs border border-[#E7E5E2]'
+                  : 'text-[#6B6864] hover:text-[#1C1B1A]'
               }`}
             >
-              {activeQuotes.length}
-            </span>
-          </button>
+              <span>Active</span>
+              <span className={`text-[10px] font-mono px-1.5 rounded-full font-bold ${activeTab === 'active' ? 'bg-[#EBF1F7] text-[#1E3A5F]' : 'bg-[#E7E5E2] text-[#6B6864]'}`}>
+                {activeQuotes.length}
+              </span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('archived')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
-              activeTab === 'archived'
-                ? 'bg-white text-[#1E3A5F] shadow-xs border border-[#E7E5E2]'
-                : 'text-[#6B6864] hover:text-[#1C1B1A]'
-            }`}
-          >
-            <Archive className="w-3.5 h-3.5" />
-            <span>Archived</span>
-            <span
-              className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full font-bold ${
+            <button
+              type="button"
+              onClick={() => setActiveTab('archived')}
+              className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
                 activeTab === 'archived'
-                  ? 'bg-[#EBF1F7] text-[#1E3A5F]'
-                  : 'bg-[#E7E5E2] text-[#6B6864]'
+                  ? 'bg-white text-[#1E3A5F] shadow-xs border border-[#E7E5E2]'
+                  : 'text-[#6B6864] hover:text-[#1C1B1A]'
               }`}
             >
-              {archivedQuotes.length}
-            </span>
-          </button>
-        </div>
-      </div>
-
-      {/* Pipeline Summary Strip */}
-      {activeTab === 'active' && (
-        <div className="bg-[#FAFAF9] rounded-xl p-4 border border-[#E7E5E2]">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-3 pb-2.5 border-b border-[#E7E5E2]/80">
-            <div className="flex items-center gap-2">
-              <TrendingUp className="w-4 h-4 text-[#1E3A5F]" />
-              <span className="text-xs font-serif font-bold text-[#1C1B1A]">
-                Active Pipeline Stage Breakdown
+              <Archive className="w-3.5 h-3.5" />
+              <span>Archived</span>
+              <span className={`text-[10px] font-mono px-1.5 rounded-full font-bold ${activeTab === 'archived' ? 'bg-[#EBF1F7] text-[#1E3A5F]' : 'bg-[#E7E5E2] text-[#6B6864]'}`}>
+                {archivedQuotes.length}
               </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-3 text-xs">
-              <span className="text-[#6B6864]">
-                Total Active:{' '}
-                <strong className="font-mono text-[#1C1B1A]">
-                  {pipelineMetrics.totalActiveCount} Quotes
-                </strong>
-              </span>
-              <span className="text-[#6B6864]">
-                Valuation:{' '}
-                <strong className="font-mono text-[#1E3A5F]">
-                  ₹{pipelineMetrics.totalActiveValuation.toLocaleString('en-IN')}
-                </strong>
-              </span>
-            </div>
+            </button>
           </div>
+        </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+        {activeTab === 'active' ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedStatusFilter('all')}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
+                selectedStatusFilter === 'all'
+                  ? 'bg-[#1E3A5F] text-white border-[#1E3A5F] shadow-xs'
+                  : 'bg-[#FAFAF9] text-[#6B6864] border-[#E7E5E2] hover:text-[#1C1B1A]'
+              }`}
+            >
+              All ({activeQuotes.length})
+            </button>
             {PIPELINE_STATUSES.map(cfg => {
               const data = pipelineMetrics.counts[cfg.value];
-              const isSelected =
-                selectedStatusFilter.toLowerCase() === cfg.value.toLowerCase();
+              const isSelected = selectedStatusFilter.toLowerCase() === cfg.value.toLowerCase();
               return (
                 <button
                   key={cfg.value}
                   type="button"
                   onClick={() => setSelectedStatusFilter(isSelected ? 'all' : cfg.value)}
-                  className={`p-2.5 rounded-lg border text-left transition-all cursor-pointer ${
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs transition-all flex items-center gap-1.5 cursor-pointer ${
                     isSelected
-                      ? `${cfg.pillBg} ${cfg.pillBorder} ring-2 ring-[#1E3A5F] shadow-xs`
-                      : 'bg-white border-[#E7E5E2] hover:border-[#1E3A5F]/40'
+                      ? `${cfg.pillBg} ${cfg.pillText} ${cfg.pillBorder} ring-1 ring-[#1E3A5F] font-bold shadow-xs`
+                      : 'bg-white border-[#E7E5E2] text-[#1C1B1A] hover:border-[#1E3A5F]/40'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-[#1C1B1A] flex items-center gap-1.5">
-                      <span className={`w-1.5 h-1.5 rounded-full ${cfg.dotColor}`}></span>
-                      {cfg.label}
-                    </span>
-                    <span className="text-xs font-mono font-bold text-[#1C1B1A]">
-                      {data.count}
-                    </span>
-                  </div>
-                  <p className="text-[10px] font-mono text-[#6B6864] mt-1 font-medium truncate">
-                    ₹{data.totalAmount.toLocaleString('en-IN')}
-                  </p>
+                  <span className={`w-1.5 h-1.5 rounded-full ${cfg.dotColor}`} />
+                  <span className="font-semibold">{cfg.label}</span>
+                  <span className="font-mono text-[11px] font-bold">{data.count}</span>
+                  <span className="hidden md:inline font-mono text-[10px] text-[#6B6864]">
+                    • ₹{data.totalAmount.toLocaleString('en-IN')}
+                  </span>
                 </button>
               );
             })}
           </div>
-        </div>
-      )}
-
-      {activeTab === 'archived' && (
-        <div className="bg-[#FFFDF5] rounded-xl p-4 border border-[#F2DCB3] flex items-start gap-3">
-          <Archive className="w-5 h-5 text-[#8C6225] shrink-0 mt-0.5" />
-          <div className="text-xs">
-            <h4 className="font-serif font-bold text-[#1C1B1A]">Safely Archived Proposals</h4>
-            <p className="text-[#6B6864] mt-0.5 leading-relaxed">
-              Archived quotes are preserved out of the active pipeline. Restore any quote at any time. Permanent deletion is restricted to Showroom Administrators.
-            </p>
+        ) : (
+          <div className="bg-[#FFFDF5] rounded-xl p-3 border border-[#F2DCB3] flex items-center gap-2.5 text-xs text-[#6B6864]">
+            <Archive className="w-4 h-4 text-[#8C6225] shrink-0" />
+            <span>Archived quotes are kept out of the active pipeline. Restore anytime; permanent deletion is Admin-only.</span>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
-      {/* View Mode Switcher + Filters + Search */}
-      <div className="space-y-3">
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-          {/* Left: View Switcher + Due Today Filter */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center bg-[#FAFAF9] p-1 rounded-lg border border-[#E7E5E2]">
+      {/* Bar 2: Single Action Toolbar */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center bg-[#FAFAF9] p-1 rounded-lg border border-[#E7E5E2]">
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
+                viewMode === 'table'
+                  ? 'bg-white text-[#1E3A5F] shadow-xs border border-[#E7E5E2]'
+                  : 'text-[#6B6864] hover:text-[#1C1B1A]'
+              }`}
+            >
+              <LayoutList className="w-3.5 h-3.5" />
+              <span>Table</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('clients')}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
+                viewMode === 'clients'
+                  ? 'bg-white text-[#1E3A5F] shadow-xs border border-[#E7E5E2]'
+                  : 'text-[#6B6864] hover:text-[#1C1B1A]'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>By Client ({clientGroups.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('followups')}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
+                viewMode === 'followups'
+                  ? 'bg-white text-[#1E3A5F] shadow-xs border border-[#E7E5E2]'
+                  : 'text-[#6B6864] hover:text-[#1C1B1A]'
+              }`}
+            >
+              <BellRing className="w-3.5 h-3.5" />
+              <span>Follow-Ups</span>
+              {dueFollowUpCount > 0 && (
+                <span className="bg-[#FDF0F0] text-[#9B1C1C] border border-[#F8B4B4] text-[10px] font-mono font-bold px-1.5 rounded-full">
+                  {dueFollowUpCount}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {activeTab === 'active' && viewMode !== 'followups' && (
+            <button
+              type="button"
+              onClick={() => setOnlyDueFollowUps(!onlyDueFollowUps)}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border flex items-center gap-1.5 cursor-pointer transition-all ${
+                onlyDueFollowUps
+                  ? 'bg-[#FEF3C7] text-[#92400E] border-[#FCD34D] ring-1 ring-[#F59E0B]'
+                  : 'bg-white text-[#6B6864] border-[#E7E5E2] hover:text-[#1C1B1A]'
+              }`}
+            >
+              <BellRing className="w-3.5 h-3.5" />
+              <span>Due ({dueFollowUpCount})</span>
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center bg-[#FAFAF9] p-0.5 rounded-lg border border-[#E7E5E2]">
+            {(['all', 'bathware', 'tiles'] as const).map(div => (
               <button
+                key={div}
                 type="button"
-                onClick={() => setViewMode('table')}
-                className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
-                  viewMode === 'table'
-                    ? 'bg-white text-[#1E3A5F] shadow-xs border border-[#E7E5E2]'
+                onClick={() => setDivisionFilter(div)}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer capitalize ${
+                  divisionFilter === div
+                    ? div === 'tiles'
+                      ? 'bg-[#2E5E42] text-white shadow-xs font-semibold'
+                      : 'bg-white text-[#1E3A5F] shadow-xs font-semibold'
                     : 'text-[#6B6864] hover:text-[#1C1B1A]'
                 }`}
               >
-                <LayoutList className="w-3.5 h-3.5" />
-                <span>Table</span>
+                {div === 'all' ? 'All Divisions' : div}
               </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('clients')}
-                className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
-                  viewMode === 'clients'
-                    ? 'bg-white text-[#1E3A5F] shadow-xs border border-[#E7E5E2]'
-                    : 'text-[#6B6864] hover:text-[#1C1B1A]'
-                }`}
-              >
-                <Users className="w-3.5 h-3.5" />
-                <span>By Client ({clientGroups.length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('followups')}
-                className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
-                  viewMode === 'followups'
-                    ? 'bg-white text-[#1E3A5F] shadow-xs border border-[#E7E5E2]'
-                    : 'text-[#6B6864] hover:text-[#1C1B1A]'
-                }`}
-              >
-                <BellRing className="w-3.5 h-3.5" />
-                <span>Follow-Ups</span>
-                {dueFollowUpCount > 0 && (
-                  <span className="bg-[#FDF0F0] text-[#9B1C1C] border border-[#F8B4B4] text-[10px] font-mono font-bold px-1.5 rounded-full">
-                    {dueFollowUpCount}
-                  </span>
-                )}
-              </button>
-            </div>
-
-            {activeTab === 'active' && viewMode !== 'followups' && (
-              <button
-                type="button"
-                onClick={() => setOnlyDueFollowUps(!onlyDueFollowUps)}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border flex items-center gap-1.5 cursor-pointer transition-all ${
-                  onlyDueFollowUps
-                    ? 'bg-[#FEF3C7] text-[#92400E] border-[#FCD34D] ring-1 ring-[#F59E0B]'
-                    : 'bg-white text-[#6B6864] border-[#E7E5E2] hover:text-[#1C1B1A]'
-                }`}
-              >
-                <BellRing className="w-3.5 h-3.5" />
-                <span>Due / Overdue ({dueFollowUpCount})</span>
-              </button>
-            )}
+            ))}
           </div>
 
-          {/* Right: Division Filter, Team Filter, Sort, Search */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center bg-[#FAFAF9] p-0.5 rounded-lg border border-[#E7E5E2]">
-              {(['all', 'bathware', 'tiles'] as const).map(div => (
-                <button
-                  key={div}
-                  type="button"
-                  onClick={() => setDivisionFilter(div)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer capitalize ${
-                    divisionFilter === div
-                      ? div === 'tiles'
-                        ? 'bg-teal-700 text-white shadow-xs font-semibold'
-                        : 'bg-white text-[#1E3A5F] shadow-xs font-semibold'
-                      : 'text-[#6B6864] hover:text-[#1C1B1A]'
-                  }`}
-                >
-                  {div === 'all' ? 'All Divisions' : div}
-                </button>
-              ))}
-            </div>
-
-            {currentUser && (
-              <div className="flex items-center bg-[#FAFAF9] p-0.5 rounded-lg border border-[#E7E5E2]">
-                <button
-                  type="button"
-                  onClick={() => setFilterMode('all')}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                    filterMode === 'all'
-                      ? 'bg-white text-[#1E3A5F] shadow-xs font-semibold'
-                      : 'text-[#6B6864] hover:text-[#1C1B1A]'
-                  }`}
-                >
-                  All Team
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFilterMode('mine')}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                    filterMode === 'mine'
-                      ? 'bg-white text-[#1E3A5F] shadow-xs font-semibold'
-                      : 'text-[#6B6864] hover:text-[#1C1B1A]'
-                  }`}
-                >
-                  My Quotes
-                </button>
-              </div>
-            )}
-
-            <div className="relative flex items-center">
-              <ArrowUpDown className="w-3.5 h-3.5 absolute left-2.5 text-[#9A9792] pointer-events-none" />
-              <select
-                value={sortBy}
-                onChange={e => setSortBy(e.target.value as SortMode)}
-                className="pl-8 pr-6 py-1.5 bg-[#FAFAF9] border border-[#E7E5E2] rounded-lg text-xs font-medium text-[#1C1B1A] focus:outline-none focus:border-[#1E3A5F] cursor-pointer"
-              >
-                <option value="updated">Sort: Recently Updated</option>
-                <option value="followup">Sort: Follow-Up Due</option>
-                <option value="amount">Sort: Highest Value</option>
-                <option value="quoteNumber">Sort: Quote #</option>
-              </select>
-            </div>
-
-            <div className="relative w-full sm:w-64">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-[#9A9792] pointer-events-none" />
-              <input
-                type="text"
-                placeholder="Search Client, Quote #, Phone..."
-                value={searchTerm}
-                onChange={e => setSearchTerm(e.target.value)}
-                className="w-full pl-9 pr-3 py-1.5 bg-[#FAFAF9] border border-[#E7E5E2] rounded-lg text-xs font-medium text-[#1C1B1A] placeholder-[#9A9792] focus:outline-none focus:border-[#1E3A5F] focus:bg-white"
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Stage Pills Filter Row */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] font-semibold text-[#6B6864] flex items-center gap-1 mr-1">
-            <SlidersHorizontal className="w-3 h-3 text-[#9A9792]" /> Stage:
-          </span>
-
-          <button
-            type="button"
-            onClick={() => setSelectedStatusFilter('all')}
-            className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
-              selectedStatusFilter === 'all'
-                ? 'bg-[#1E3A5F] text-white shadow-xs'
-                : 'bg-[#FAFAF9] text-[#6B6864] hover:text-[#1C1B1A] border border-[#E7E5E2]'
-            }`}
+          <select
+            value={executiveFilter}
+            onChange={e => setExecutiveFilter(e.target.value)}
+            className="px-2.5 py-1.5 bg-[#FAFAF9] border border-[#E7E5E2] rounded-lg text-xs font-medium text-[#1C1B1A] focus:outline-none focus:border-[#1E3A5F] cursor-pointer"
           >
-            All ({displayedQuotesPool.length})
-          </button>
+            <option value="all">All Executives</option>
+            {executiveOptions.map(name => (
+              <option key={name} value={name}>{name}</option>
+            ))}
+          </select>
 
-          {PIPELINE_STATUSES.map(st => {
-            const isSelected =
-              selectedStatusFilter.toLowerCase() === st.value.toLowerCase();
-            const countInPool = displayedQuotesPool.filter(
-              q =>
-                normalizePipelineStatus(q.pipelineStatus).toLowerCase() ===
-                st.value.toLowerCase()
-            ).length;
-            return (
-              <button
-                key={st.value}
-                type="button"
-                onClick={() =>
-                  setSelectedStatusFilter(isSelected ? 'all' : st.value)
-                }
-                className={`px-2 py-1 rounded-md text-xs font-medium transition-all flex items-center gap-1.5 cursor-pointer ${
-                  isSelected
-                    ? `${st.pillBg} ${st.pillText} font-bold border ${st.pillBorder} ring-1 ring-current shadow-xs`
-                    : 'bg-[#FAFAF9] text-[#6B6864] hover:text-[#1C1B1A] border border-[#E7E5E2]'
-                }`}
-              >
-                <span className={`w-1.5 h-1.5 rounded-full ${st.dotColor}`}></span>
-                <span>{st.label}</span>
-                <span className="text-[10px] font-mono opacity-80">({countInPool})</span>
-              </button>
-            );
-          })}
+          {currentUser && (
+            <button
+              type="button"
+              onClick={() => setFilterMode(filterMode === 'mine' ? 'all' : 'mine')}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                filterMode === 'mine'
+                  ? 'bg-[#EBF1F7] text-[#1E3A5F] border-[#1E3A5F]'
+                  : 'bg-[#FAFAF9] text-[#6B6864] border-[#E7E5E2] hover:text-[#1C1B1A]'
+              }`}
+            >
+              My Quotes
+            </button>
+          )}
+
+          <div className="relative flex items-center">
+            <ArrowUpDown className="w-3.5 h-3.5 absolute left-2.5 text-[#9A9792] pointer-events-none" />
+            <select
+              value={sortBy}
+              onChange={e => setSortBy(e.target.value as SortMode)}
+              className="pl-8 pr-6 py-1.5 bg-[#FAFAF9] border border-[#E7E5E2] rounded-lg text-xs font-medium text-[#1C1B1A] focus:outline-none focus:border-[#1E3A5F] cursor-pointer"
+            >
+              <option value="updated">Sort: Recent</option>
+              <option value="followup">Sort: Follow-Up Due</option>
+              <option value="amount">Sort: Highest ₹</option>
+              <option value="quoteNumber">Sort: Quote #</option>
+            </select>
+          </div>
+
+          <div className="relative w-full sm:w-56">
+            <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-[#9A9792] pointer-events-none" />
+            <input
+              type="text"
+              placeholder="Search Client, Quote #, Phone..."
+              value={searchTerm}
+              onChange={e => setSearchTerm(e.target.value)}
+              className="w-full pl-9 pr-3 py-1.5 bg-[#FAFAF9] border border-[#E7E5E2] rounded-lg text-xs font-medium text-[#1C1B1A] placeholder-[#9A9792] focus:outline-none focus:border-[#1E3A5F] focus:bg-white"
+            />
+          </div>
         </div>
       </div>
 
@@ -1106,9 +1103,10 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E7E5E2] text-xs">
-                {filteredQuotes.map(q => {
+                {filteredQuotes.slice(0, visibleCount).map(q => {
                   const totalRevs = Math.max(q.totalVersions || 1, q.version || 1);
                   const followUpCount = q.followUps?.length || 0;
+                  const telDigits = getCleanPhoneDigits(q.customerPhone);
 
                   return (
                     <tr
@@ -1129,7 +1127,7 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
                           <span
                             className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded border ${
                               q.quoteDivision === 'tiles'
-                                ? 'bg-teal-50 text-teal-800 border-teal-200'
+                                ? 'bg-[#EAF3ED] text-[#2E5E42] border-[#CBE2D4]'
                                 : 'bg-[#EBF1F7] text-[#1E3A5F] border-[#D7E3EF]'
                             }`}
                           >
@@ -1166,9 +1164,24 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
                         </button>
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[11px] text-[#6B6864]">
                           {q.customerPhone && q.customerPhone !== '-' && (
-                            <span className="font-mono flex items-center gap-1">
-                              <Phone className="w-3 h-3 text-[#9A9792]" />
-                              {q.customerPhone}
+                            <span className="font-mono inline-flex items-center gap-1">
+                              <a
+                                href={telDigits ? `tel:+${telDigits}` : undefined}
+                                className="inline-flex items-center gap-1 hover:text-[#1E3A5F]"
+                                title="Call client"
+                              >
+                                <Phone className="w-3 h-3 text-[#9A9792]" />
+                                {q.customerPhone}
+                              </a>
+                              <a
+                                href={getWhatsAppUrl(q)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[#2E5E42] hover:text-[#1E462F] p-0.5 rounded hover:bg-[#EAF3ED]"
+                                title="WhatsApp client"
+                              >
+                                <MessageCircle className="w-3 h-3" />
+                              </a>
                             </span>
                           )}
                           {q.architectName && (
@@ -1243,6 +1256,20 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
               </tbody>
             </table>
           </div>
+          {filteredQuotes.length > visibleCount && (
+            <div className="bg-[#FAFAF9] border-t border-[#E7E5E2] px-4 py-2.5 flex items-center justify-between text-xs text-[#6B6864]">
+              <span>
+                Showing <strong>{visibleCount}</strong> of <strong>{filteredQuotes.length}</strong> quotes
+              </span>
+              <button
+                type="button"
+                onClick={() => setVisibleCount(v => v + 30)}
+                className="px-3 py-1 bg-white hover:bg-[#EBF1F7] text-[#1E3A5F] font-semibold rounded-lg border border-[#E7E5E2] cursor-pointer"
+              >
+                Show 30 More
+              </button>
+            </div>
+          )}
         </div>
       ) : viewMode === 'clients' ? (
         /* ==================== VIEW 2: GROUPED BY CLIENT ==================== */
@@ -1374,10 +1401,26 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
                   <BellRing className="w-3.5 h-3.5" />
                   <span>{bucket.title}</span>
                 </span>
-                <span className="font-mono">{bucket.items.length}</span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono">{bucket.items.length}</span>
+                  {bucket.key === 'unscheduled' && bucket.items.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowUnscheduledFollowUps(v => !v)}
+                      className="px-2 py-0.5 rounded bg-white border border-[#E7E5E2] text-[11px] font-semibold text-[#1E3A5F] cursor-pointer flex items-center gap-1"
+                    >
+                      <span>{showUnscheduledFollowUps ? 'Hide' : 'Show'}</span>
+                      <ChevronDown className={`w-3 h-3 transition-transform ${showUnscheduledFollowUps ? 'rotate-180' : ''}`} />
+                    </button>
+                  )}
+                </div>
               </div>
 
-              {bucket.items.length === 0 ? (
+              {bucket.key === 'unscheduled' && !showUnscheduledFollowUps ? (
+                <div className="px-4 py-2.5 text-xs text-[#6B6864]">
+                  {bucket.items.length} unscheduled quotes collapsed to keep Overdue &amp; Due Today clear.
+                </div>
+              ) : bucket.items.length === 0 ? (
                 <div className="px-4 py-4 text-xs text-[#9A9792]">
                   Nothing in {bucket.title.toLowerCase()}.
                 </div>

@@ -432,9 +432,9 @@ export const TilesCatalogPanel: React.FC<TilesCatalogPanelProps> = ({
             </div>
 
             <div className="sm:col-span-2 flex items-end gap-2">
-              <label className="flex-1 border border-dashed border-[#CBD5E1] bg-white rounded-lg px-3 py-1.5 flex items-center justify-between cursor-pointer hover:border-teal-500">
+              <label className="flex-1 border border-dashed border-[#CBD5E1] bg-white rounded-lg px-3 py-1.5 flex items-center justify-between cursor-pointer hover:border-[#1E3A5F]">
                 <span className="flex items-center gap-1.5 text-[#6B6864] truncate">
-                  <ImageIcon className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                  <ImageIcon className="w-3.5 h-3.5 text-[#1E3A5F] shrink-0" />
                   {newImageUrl ? 'Tile Image Attached' : 'Upload Swatch Photo (optional)'}
                 </span>
                 <input
@@ -478,7 +478,7 @@ export const TilesCatalogPanel: React.FC<TilesCatalogPanelProps> = ({
               value={searchTerm}
               onChange={e => setSearchTerm(e.target.value)}
               placeholder="Search tile design, size (1200*2400), finish, brand, adhesive..."
-              className="w-full pl-9 pr-3 py-2 text-xs bg-[#FAFAF9] border border-[#E7E5E2] rounded-xl focus:outline-none focus:border-teal-600"
+              className="w-full pl-9 pr-3 py-2 text-xs bg-[#FAFAF9] border border-[#E7E5E2] rounded-xl focus:outline-none focus:border-[#1E3A5F]"
             />
           </div>
 
@@ -543,7 +543,7 @@ export const TilesCatalogPanel: React.FC<TilesCatalogPanelProps> = ({
       {/* Results Grid */}
       {filteredProducts.length === 0 ? (
         <div className="bg-white rounded-2xl border border-dashed border-[#CBD5E1] p-10 text-center space-y-2">
-          <Layers className="w-8 h-8 text-teal-600 mx-auto opacity-60" />
+          <Layers className="w-8 h-8 text-[#1E3A5F] mx-auto opacity-60" />
           <h3 className="text-sm font-bold text-[#1C1B1A]">
             {tilesProducts.length === 0 ? 'No Tiles Catalog SKUs Uploaded Yet' : 'No matching tiles found'}
           </h3>
@@ -567,7 +567,7 @@ export const TilesCatalogPanel: React.FC<TilesCatalogPanelProps> = ({
                 setSelectedFinish('ALL');
                 setSearchTerm('');
               }}
-              className="text-teal-700 font-semibold hover:underline cursor-pointer"
+              className="text-[#1E3A5F] font-semibold hover:underline cursor-pointer"
             >
               Reset Filters
             </button>
@@ -585,7 +585,7 @@ export const TilesCatalogPanel: React.FC<TilesCatalogPanelProps> = ({
             return (
               <div
                 key={tile.skuCode}
-                className="bg-white rounded-xl border border-[#E7E5E2] p-3 flex gap-3 hover:border-teal-400 transition-all shadow-2xs"
+                className="bg-white rounded-xl border border-[#E7E5E2] p-3 flex gap-3 hover:border-[#1E3A5F]/50 transition-all shadow-2xs"
               >
                 <div className="w-20 h-16 rounded-lg bg-[#FAFAF9] border border-[#E7E5E2] flex items-center justify-center overflow-hidden shrink-0">
                   {tile.imageUrl ? (

@@ -500,7 +500,7 @@ export const ShowroomSettingsModal: React.FC<ShowroomSettingsModalProps> = ({
           {/* Separate Tiles Technical Specs & Terms */}
           <div className="pt-4 border-t border-[#E7E5E2] grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <h4 className="text-xs font-bold text-teal-800 mb-1.5">Tiles PDF • Technical Specifications (1 per line)</h4>
+              <h4 className="text-xs font-bold text-[#1E3A5F] mb-1.5">Tiles PDF • Technical Specifications (1 per line)</h4>
               <textarea
                 rows={3}
                 value={(form.tileTechnicalSpecs || []).join('\n')}
@@ -510,7 +510,7 @@ export const ShowroomSettingsModal: React.FC<ShowroomSettingsModalProps> = ({
               />
             </div>
             <div>
-              <h4 className="text-xs font-bold text-teal-800 mb-1.5">Tiles PDF • Terms &amp; Conditions (1 per line)</h4>
+              <h4 className="text-xs font-bold text-[#1E3A5F] mb-1.5">Tiles PDF • Terms &amp; Conditions (1 per line)</h4>
               <textarea
                 rows={4}
                 value={(form.tileTermsAndConditions || []).join('\n')}

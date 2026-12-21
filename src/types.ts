@@ -35,8 +35,10 @@ export interface TileQuoteItem {
   sqftPerBox: number;
   customSqftLabel?: string; // e.g. '24x18x8' shown in TOTAL SQFT cell for sinks/pieces
   mrp: number;
+  discountPercent?: number;
   offerPrice: number;
   boxesOrQty: number;
+  sectionName?: string; // Optional section grouping (e.g. 'Kitchen / Carysil')
   requiredAreaSqft?: number;
   wastagePercent?: number;
   notes?: string;

@@ -43,7 +43,8 @@ import {
   DEFAULT_TILE_TERMS,
   calculateTileItemTotals,
   createDefaultTileDetails,
-  inferSqftPerBoxFromSize
+  inferSqftPerBoxFromSize,
+  isKitchenOrCarysilItem
 } from '../utils/tilePresets';
 import { calculateQuoteTotals, normalizeQuote } from '../utils/quoteUtils';
 import { createFollowUpEntry, getFollowUpDueInfo } from '../utils/followUpUtils';
@@ -83,14 +84,16 @@ const ADD_ITEM_PRESETS: Array<{
   area: string;
   brand: string;
 }> = [
-  { label: '1200×2400 (31 sf/bx)', finish: 'POLISHED', size: '1200*2400', sqftPerBox: 31, pricingUnit: 'sqft', area: 'HALL FLOORING', brand: 'QUTONE' },
-  { label: '1200×1800 (46.5 sf/bx)', finish: 'POLISHED', size: '1200*1800', sqftPerBox: 46.5, pricingUnit: 'sqft', area: 'MASTER BATHROOM', brand: 'QUTONE' },
-  { label: '800×2400 (20.67 sf/bx)', finish: 'MATT / POLISH', size: '800*2400', sqftPerBox: 20.67, pricingUnit: 'sqft', area: 'PLATFORM', brand: 'QUTONE' },
-  { label: '800×1600 (27.55 sf/bx)', finish: 'POLISHED', size: '800*1600', sqftPerBox: 27.55, pricingUnit: 'sqft', area: 'WALL-FLOORING', brand: 'QUTONE' },
-  { label: '600×1200 (23.25 sf/bx)', finish: 'POLISHED', size: '600*1200', sqftPerBox: 23.25, pricingUnit: 'sqft', area: 'MASTER BATHROOM', brand: 'QUTONE' },
-  { label: '600×600 (15.5 sf/bx)', finish: 'MATT', size: '600*600', sqftPerBox: 15.5, pricingUnit: 'sqft', area: 'BALCONY', brand: 'QUTONE' },
-  { label: '500×500 15mm (8.07 sf/bx)', finish: 'MATT', size: '500*500', sqftPerBox: 8.07, pricingUnit: 'sqft', area: 'PARKING', brand: 'QUTONE' },
-  { label: '200×1200 Plank (12.92 sf/bx)', finish: 'MATT', size: '200*1200', sqftPerBox: 12.92, pricingUnit: 'sqft', area: 'BEDROOM FLOOR', brand: 'QUTONE' },
+  { label: '1200×2400 (32 sf/bx)', finish: 'POLISHED', size: '1200*2400', sqftPerBox: 32, pricingUnit: 'sqft', area: 'HALL FLOORING', brand: 'QUTONE' },
+  { label: '1200×1800 (48 sf/bx)', finish: 'POLISHED', size: '1200*1800', sqftPerBox: 48, pricingUnit: 'sqft', area: 'MASTER BATHROOM', brand: 'QUTONE' },
+  { label: '800×2400 (21 sf/bx)', finish: 'MATT / POLISH', size: '800*2400', sqftPerBox: 21, pricingUnit: 'sqft', area: 'PLATFORM', brand: 'QUTONE' },
+  { label: '800×1600 (28 sf/bx)', finish: 'POLISHED', size: '800*1600', sqftPerBox: 28, pricingUnit: 'sqft', area: 'WALL-FLOORING', brand: 'QUTONE' },
+  { label: '600×1200 • 3 pc (24 sf/bx)', finish: 'POLISHED', size: '600*1200', sqftPerBox: 24, pricingUnit: 'sqft', area: 'MASTER BATHROOM', brand: 'QUTONE' },
+  { label: '600×1200 • 2 pc (16 sf/bx)', finish: 'MATT', size: '600*1200', sqftPerBox: 16, pricingUnit: 'sqft', area: 'BATHROOM FLOOR', brand: 'OTHER' },
+  { label: '600×600 (16 sf/bx)', finish: 'MATT', size: '600*600', sqftPerBox: 16, pricingUnit: 'sqft', area: 'BALCONY', brand: 'QUTONE' },
+  { label: '500×500 15mm (8.5 sf/bx)', finish: 'MATT', size: '500*500', sqftPerBox: 8.5, pricingUnit: 'sqft', area: 'PARKING', brand: 'QUTONE' },
+  { label: '200×1200 Plank (13 sf/bx)', finish: 'MATT', size: '200*1200', sqftPerBox: 13, pricingUnit: 'sqft', area: 'BEDROOM FLOOR', brand: 'QUTONE' },
+  { label: '12×18 Wall (9 sf/bx)', finish: 'POLISH', size: '12*18', sqftPerBox: 9, pricingUnit: 'sqft', area: 'WALL', brand: 'OTHER' },
   { label: 'Kitchen Sink (Per Piece)', finish: 'MATT', size: '24X18X8', sqftPerBox: 0, pricingUnit: 'piece', area: 'KITCHEN', brand: 'CARYSIL' },
   { label: 'Adhesive (Per Bag)', finish: 'TYPE 3', size: '20 KG BAG', sqftPerBox: 0, pricingUnit: 'bag', area: 'WALL-FLOORING', brand: 'MYK LATICRETE' }
 ];
@@ -181,6 +184,26 @@ export const TilesBuilder: React.FC<TilesBuilderProps> = ({
 
   const tileItems = quote.tileItems || [];
   const details = quote.tileDetails || createDefaultTileDetails();
+  const [emptyKitchenSections, setEmptyKitchenSections] = useState<string[]>([]);
+
+  const tilesSectionItems = useMemo(
+    () => tileItems.filter(it => !isKitchenOrCarysilItem(it)),
+    [tileItems]
+  );
+
+  const kitchenSections = useMemo(() => {
+    const groups = new Map<string, TileQuoteItem[]>();
+    for (const name of emptyKitchenSections) {
+      if (!groups.has(name)) groups.set(name, []);
+    }
+    for (const it of tileItems) {
+      if (!isKitchenOrCarysilItem(it)) continue;
+      const sec = (it.sectionName || '').trim() || 'Kitchen / Carysil';
+      if (!groups.has(sec)) groups.set(sec, []);
+      groups.get(sec)!.push(it);
+    }
+    return Array.from(groups.entries()).map(([name, items]) => ({ name, items }));
+  }, [tileItems, emptyKitchenSections]);
   const hasEnteredBoxes = useMemo(
     () => tileItems.some(it => (Number(it.boxesOrQty) || 0) > 0),
     [tileItems]
@@ -240,35 +263,48 @@ export const TilesBuilder: React.FC<TilesBuilderProps> = ({
     pricingUnit?: TilePricingUnit;
     area?: string;
     brand?: string;
+    sectionName?: string;
   }) => {
     const unit = preset?.pricingUnit || 'sqft';
     const size = preset?.size || '1200*2400';
+    const isKitchen =
+      Boolean(preset?.sectionName) ||
+      (preset?.brand || '').toUpperCase().includes('CARYSIL') ||
+      unit === 'piece';
+    const defaultKitchenSec = kitchenSections[0]?.name || 'Kitchen / Carysil';
     const sqftPerBox =
       preset?.sqftPerBox !== undefined
         ? preset.sqftPerBox
         : unit === 'sqft'
-        ? inferSqftPerBoxFromSize(size) || 31
+        ? inferSqftPerBoxFromSize(size) || 32
         : 0;
 
     const newItem: TileQuoteItem = {
       id: `tile_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       designName: '',
       brand: preset?.brand || 'QUTONE',
-      finish: preset?.finish || 'POLISHED',
+      finish: preset?.finish || (isKitchen ? 'STANDARD' : 'POLISHED'),
       size,
-      areaOfApplication: preset?.area || 'MASTER BATHROOM',
+      areaOfApplication: preset?.area || (isKitchen ? 'KITCHEN' : 'MASTER BATHROOM'),
       pricingUnit: unit,
       sqftPerBox,
       customSqftLabel: unit === 'piece' ? size.toLowerCase() : undefined,
       mrp: 0,
+      discountPercent: 0,
       offerPrice: 0,
-      boxesOrQty: 0
+      boxesOrQty: isKitchen ? 1 : 0,
+      ...(isKitchen ? { sectionName: preset?.sectionName || defaultKitchenSec } : {})
     };
     updateTileItems([...tileItems, newItem]);
     setShowAddMenu(false);
   };
 
   const handleAddCatalogProduct = (tile: TileProduct) => {
+    const isKitchen =
+      (tile.brand || '').toUpperCase().includes('CARYSIL') ||
+      tile.pricingUnit === 'piece';
+    const defaultKitchenSec = kitchenSections[0]?.name || 'Kitchen / Carysil';
+    const mrpVal = tile.msp || tile.lendingCost || 0;
     const newItem: TileQuoteItem = {
       id: `tile_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       skuCode: tile.skuCode,
@@ -277,16 +313,39 @@ export const TilesBuilder: React.FC<TilesBuilderProps> = ({
       imageUrl: tile.imageUrl,
       finish: tile.finish,
       size: tile.size,
-      areaOfApplication: tile.pricingUnit === 'piece' ? 'KITCHEN' : tile.pricingUnit === 'bag' ? 'WALL-FLOORING' : 'HALL FLOORING',
+      areaOfApplication: isKitchen ? 'KITCHEN' : tile.pricingUnit === 'bag' ? 'WALL-FLOORING' : 'HALL FLOORING',
       pricingUnit: tile.pricingUnit,
       sqftPerBox: tile.sqftPerBox,
       customSqftLabel: tile.pricingUnit === 'piece' ? tile.size.toLowerCase() : undefined,
-      mrp: tile.msp || tile.lendingCost || 0,
-      offerPrice: tile.msp || tile.lendingCost || 0,
-      boxesOrQty: 0
+      mrp: mrpVal,
+      discountPercent: 0,
+      offerPrice: mrpVal,
+      boxesOrQty: isKitchen ? 1 : 0,
+      ...(isKitchen ? { sectionName: defaultKitchenSec } : {})
     };
     updateTileItems([...tileItems, newItem]);
-    onShowToast?.(`Added ${tile.designName || tile.skuCode} at MSP ₹${tile.msp || tile.lendingCost || 0}.`);
+    onShowToast?.(
+      isKitchen
+        ? `Added ${tile.designName || tile.skuCode} to ${defaultKitchenSec} section.`
+        : `Added ${tile.designName || tile.skuCode} at MSP ₹${mrpVal}.`
+    );
+  };
+
+  const renameKitchenSection = (oldName: string, newName: string) => {
+    const clean = newName;
+    setEmptyKitchenSections(prev => prev.map(s => (s === oldName ? clean : s)));
+    updateTileItems(
+      tileItems.map(it =>
+        isKitchenOrCarysilItem(it) && ((it.sectionName || 'Kitchen / Carysil') === oldName)
+          ? { ...it, sectionName: clean }
+          : it
+      )
+    );
+  };
+
+  const moveRowById = (id: string, dir: -1 | 1) => {
+    const idx = tileItems.findIndex(it => it.id === id);
+    if (idx !== -1) moveRow(idx, dir);
   };
 
   const updateRow = (id: string, patch: Partial<TileQuoteItem>) => {
@@ -895,16 +954,29 @@ export const TilesBuilder: React.FC<TilesBuilderProps> = ({
               )}
             </div>
 
-            <div className="text-xs font-bold text-[#1C1B1A] whitespace-nowrap">
-              Total:{' '}
-              <span className="font-mono text-[#1E3A5F]">
-                ₹{Math.round(totals.finalNetPayable).toLocaleString('en-IN')}
+            <div className="text-xs font-bold text-[#1C1B1A] whitespace-nowrap flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  const name = kitchenSections.length === 0 ? 'Kitchen / Carysil' : `Kitchen ${kitchenSections.length + 1}`;
+                  setEmptyKitchenSections(prev => (prev.includes(name) ? prev : [...prev, name]));
+                }}
+                className="px-2.5 py-1 rounded-lg bg-[#FDF6E9] hover:bg-[#FAECD2] text-[#8C6225] border border-[#F2DCB3] text-[11px] font-semibold cursor-pointer"
+                title="Add a separate Kitchen / Carysil section (no Sq.Ft, includes Disc %)"
+              >
+                + Kitchen / Carysil Section
+              </button>
+              <span>
+                Total:{' '}
+                <span className="font-mono text-[#1E3A5F]">
+                  ₹{Math.round(totals.finalNetPayable).toLocaleString('en-IN')}
+                </span>
               </span>
             </div>
           </div>
         </div>
 
-        {/* 10-Column Table with Editable Total Sq.Ft */}
+        {/* Tiles & Surfaces Table (Separate MRP and Offer columns) */}
         <div className="overflow-x-auto">
           <table className="w-full text-xs border-collapse">
             <thead>
@@ -914,22 +986,23 @@ export const TilesBuilder: React.FC<TilesBuilderProps> = ({
                 <th className="py-2.5 px-2 text-left min-w-[160px]">Tile Name / Design</th>
                 <th className="py-2.5 px-2 text-left w-36">Finish &amp; Size</th>
                 <th className="py-2.5 px-2 text-left w-32">Area</th>
-                <th className="py-2.5 px-2 text-right w-24">MRP / Offer</th>
-                <th className="py-2.5 px-2 text-right w-24">Boxes / Qty</th>
-                <th className="py-2.5 px-2 text-right w-24">Total Sq.Ft</th>
+                <th className="py-2.5 px-2 text-right w-20">MRP (₹)</th>
+                <th className="py-2.5 px-2 text-right w-22">Offer (₹)</th>
+                <th className="py-2.5 px-2 text-right w-22">Boxes / Qty</th>
+                <th className="py-2.5 px-2 text-right w-22">Total Sq.Ft</th>
                 <th className="py-2.5 px-2 text-right w-24">Total (₹)</th>
                 <th className="py-2.5 px-2 text-center w-20">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F0EFEA]">
-              {tileItems.length === 0 ? (
+              {tilesSectionItems.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-[#6B6864] text-xs">
-                    Use <strong>Browse Tiles Catalog</strong>, <strong>Quick search</strong>, or <strong>+ Add Item</strong> to start your selection sheet.
+                  <td colSpan={11} className="py-10 text-center text-[#6B6864] text-xs">
+                    Use <strong>Browse Tiles Catalog</strong>, <strong>Quick search</strong>, or <strong>+ Add Item</strong> to add tiles here.
                   </td>
                 </tr>
               ) : (
-                tileItems.map((item, idx) => {
+                tilesSectionItems.map((item, idx) => {
                   const calc = calculateTileItemTotals(item);
                   const discPct = item.mrp > 0 ? Math.round(((item.mrp - item.offerPrice) / item.mrp) * 100) : 0;
                   const showCalc = calcOpenRowId === item.id;
@@ -1074,28 +1147,30 @@ export const TilesBuilder: React.FC<TilesBuilderProps> = ({
                         />
                       </td>
 
-                      {/* MRP / Offer stacked cleanly */}
-                      <td className="py-2 px-2 space-y-1">
+                      {/* MRP (₹) */}
+                      <td className="py-2 px-2">
                         <input
                           type="number"
                           step="0.01"
                           value={item.mrp || ''}
                           onChange={e => updateRow(item.id, { mrp: parseFloat(e.target.value) || 0 })}
-                          className="w-full border border-[#E7E5E2] rounded px-1.5 py-0.5 text-right font-mono text-[10.5px] text-[#6B6864]"
+                          className="w-full border border-[#E7E5E2] bg-white rounded px-1.5 py-1 text-right font-mono text-[11px] text-[#6B6864]"
                           placeholder="MRP"
                           title="MRP / MSP"
                         />
-                        <div className="flex items-center gap-1">
-                          <input
-                            type="number"
-                            step="0.01"
-                            value={item.offerPrice || ''}
-                            onChange={e => updateRow(item.id, { offerPrice: parseFloat(e.target.value) || 0 })}
-                            className="w-full border border-[#CBD5E1] bg-[#EBF1F7]/40 rounded px-1.5 py-1 text-right font-mono font-bold text-[#1E3A5F] text-[11px]"
-                            placeholder="Offer"
-                            title="Offer Rate"
-                          />
-                        </div>
+                      </td>
+
+                      {/* Offer (₹) */}
+                      <td className="py-2 px-2 space-y-0.5">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={item.offerPrice || ''}
+                          onChange={e => updateRow(item.id, { offerPrice: parseFloat(e.target.value) || 0 })}
+                          className="w-full border border-[#CBD5E1] bg-[#EBF1F7]/40 rounded px-1.5 py-1 text-right font-mono font-bold text-[#1E3A5F] text-[11px]"
+                          placeholder="Offer"
+                          title="Offer Rate per Sq.Ft"
+                        />
                         {discPct > 0 && (
                           <span className="block text-right text-[9.5px] font-semibold text-[#2E5E42]">
                             {discPct}% off
@@ -1224,10 +1299,10 @@ export const TilesBuilder: React.FC<TilesBuilderProps> = ({
                       {/* Actions */}
                       <td className="py-2 px-2">
                         <div className="flex items-center justify-center gap-0.5">
-                          <button type="button" onClick={() => moveRow(idx, -1)} disabled={idx === 0} className="p-1 text-[#6B6864] hover:text-[#1C1B1A] disabled:opacity-25 cursor-pointer" title="Move Up">
+                          <button type="button" onClick={() => moveRowById(item.id, -1)} disabled={idx === 0} className="p-1 text-[#6B6864] hover:text-[#1C1B1A] disabled:opacity-25 cursor-pointer" title="Move Up">
                             <ArrowUp className="w-3.5 h-3.5" />
                           </button>
-                          <button type="button" onClick={() => moveRow(idx, 1)} disabled={idx === tileItems.length - 1} className="p-1 text-[#6B6864] hover:text-[#1C1B1A] disabled:opacity-25 cursor-pointer" title="Move Down">
+                          <button type="button" onClick={() => moveRowById(item.id, 1)} disabled={idx === tilesSectionItems.length - 1} className="p-1 text-[#6B6864] hover:text-[#1C1B1A] disabled:opacity-25 cursor-pointer" title="Move Down">
                             <ArrowDown className="w-3.5 h-3.5" />
                           </button>
                           <button type="button" onClick={() => handleSaveRowToCatalog(item)} className="p-1 text-[#1E3A5F] hover:bg-[#EBF1F7] rounded cursor-pointer" title="Save to Tiles Catalog">
@@ -1245,6 +1320,262 @@ export const TilesBuilder: React.FC<TilesBuilderProps> = ({
             </tbody>
           </table>
         </div>
+
+        {/* Dedicated Kitchen / Carysil Sections (No Sq.Ft, With Disc % Column) */}
+        {kitchenSections.map(sec => {
+          const secTotal = sec.items.reduce((sum, it) => sum + calculateTileItemTotals(it).lineTotal, 0);
+          return (
+            <div key={sec.name} className="border-t-2 border-[#1E3A5F]/20 bg-white">
+              <div className="bg-[#FDF6E9]/70 border-b border-[#F2DCB3] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="px-2 py-0.5 rounded bg-[#1E3A5F] text-white text-[10px] font-bold uppercase tracking-wider">
+                    Kitchen / Appliances
+                  </span>
+                  <input
+                    value={sec.name}
+                    onChange={e => renameKitchenSection(sec.name, e.target.value)}
+                    className="font-serif font-bold text-sm text-[#1C1B1A] bg-transparent border-b border-transparent hover:border-[#CBD5E1] focus:border-[#1E3A5F] focus:outline-none px-1"
+                    title="Rename section (e.g. Kitchen, Utility)"
+                  />
+                  <span className="text-[11px] font-mono text-[#6B6864]">
+                    ({sec.items.length} item{sec.items.length === 1 ? '' : 's'})
+                  </span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      addPresetRow({
+                        finish: 'STANDARD',
+                        size: 'UNIT',
+                        sqftPerBox: 0,
+                        pricingUnit: 'piece',
+                        area: 'KITCHEN',
+                        brand: 'CARYSIL',
+                        sectionName: sec.name
+                      })
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#EBF1F7] text-[#1E3A5F] border border-[#E7E5E2] text-[11px] font-semibold cursor-pointer"
+                  >
+                    + Add Carysil Item
+                  </button>
+                  <span className="text-xs font-bold font-mono text-[#1E3A5F]">
+                    Subtotal: ₹{Math.round(secTotal).toLocaleString('en-IN')}
+                  </span>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-[#FAFAF9] border-b border-[#E7E5E2] text-[#6B6864] text-[10px] font-bold uppercase tracking-wider">
+                      <th className="py-2 px-2 text-center w-8">#</th>
+                      <th className="py-2 px-2 text-center w-20">Photo</th>
+                      <th className="py-2 px-2 text-left min-w-[180px]">Product / Model &amp; SKU</th>
+                      <th className="py-2 px-2 text-left w-40">Category &amp; Finish</th>
+                      <th className="py-2 px-2 text-right w-24">MRP (₹)</th>
+                      <th className="py-2 px-2 text-right w-20">Disc %</th>
+                      <th className="py-2 px-2 text-right w-24">Offer Rate (₹)</th>
+                      <th className="py-2 px-2 text-right w-20">Qty (Pc)</th>
+                      <th className="py-2 px-2 text-right w-24">Total (₹)</th>
+                      <th className="py-2 px-2 text-center w-20">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F0EFEA]">
+                    {sec.items.length === 0 ? (
+                      <tr>
+                        <td colSpan={10} className="py-6 text-center text-xs text-[#6B6864]">
+                          Search Carysil in Quick Search or Browse Catalog above — items will appear here automatically.
+                        </td>
+                      </tr>
+                    ) : (
+                      sec.items.map((item, kIdx) => {
+                        const calc = calculateTileItemTotals(item);
+                        const computedDisc =
+                          item.discountPercent !== undefined
+                            ? item.discountPercent
+                            : item.mrp > 0
+                            ? Number((((item.mrp - item.offerPrice) / item.mrp) * 100).toFixed(2))
+                            : 0;
+                        return (
+                          <tr key={item.id} className="hover:bg-[#FAFAF9] align-top">
+                            <td className="py-2.5 px-2 text-center font-mono text-[#6B6864]">{kIdx + 1}</td>
+
+                            <td
+                              className="py-2 px-2"
+                              tabIndex={0}
+                              onPaste={e => handlePasteRowImage(e, item.id)}
+                              title="Click and press Ctrl+V to paste image, or click to upload"
+                            >
+                              <div className="w-16 mx-auto flex flex-col items-center gap-0.5">
+                                <label className="w-16 h-12 rounded-lg border border-[#E7E5E2] bg-[#FAFAF9] flex items-center justify-center overflow-hidden cursor-pointer hover:border-[#1E3A5F]">
+                                  {item.imageUrl ? (
+                                    <img src={item.imageUrl} alt={item.designName} className="w-full h-full object-contain" />
+                                  ) : (
+                                    <Upload className="w-3.5 h-3.5 text-[#94A3B8]" />
+                                  )}
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    className="hidden"
+                                    onChange={async ev => {
+                                      const f = ev.target.files?.[0];
+                                      if (f) await saveRowImage(f, item.id, 'Product photo');
+                                    }}
+                                  />
+                                </label>
+                                {item.imageUrl && (
+                                  <button
+                                    type="button"
+                                    onClick={() => updateRow(item.id, { imageUrl: undefined })}
+                                    className="text-[9px] text-[#6B6864] hover:text-red-600 cursor-pointer"
+                                  >
+                                    Remove
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+
+                            <td className="py-2 px-2 space-y-1">
+                              <input
+                                value={item.designName || ''}
+                                onChange={e => updateRow(item.id, { designName: e.target.value })}
+                                className="w-full border border-[#E7E5E2] bg-white text-[#1C1B1A] rounded px-2 py-1 text-[11px] font-bold focus:outline-none focus:border-[#1E3A5F]"
+                                placeholder="Product / Model Name"
+                              />
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  list="tile-row-brands"
+                                  value={item.brand || ''}
+                                  onChange={e => updateRow(item.id, { brand: e.target.value.toUpperCase() })}
+                                  className="w-24 border border-transparent hover:border-[#E7E5E2] bg-transparent rounded px-1 py-0.5 text-[10px] text-[#6B6864] uppercase font-semibold"
+                                  placeholder="Brand"
+                                />
+                                {item.skuCode && (
+                                  <span className="text-[9px] font-mono text-[#94A3B8] truncate max-w-[120px]" title={item.skuCode}>
+                                    {item.skuCode}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+
+                            <td className="py-2 px-2 space-y-1">
+                              <input
+                                value={item.size}
+                                onChange={e => updateRow(item.id, { size: e.target.value })}
+                                className="w-full border border-[#E7E5E2] rounded px-2 py-1 text-[10.5px] font-semibold"
+                                placeholder="Category / Dimension"
+                              />
+                              <input
+                                value={item.finish}
+                                onChange={e => updateRow(item.id, { finish: e.target.value.toUpperCase() })}
+                                className="w-full border border-[#E7E5E2] bg-[#FAFAF9] rounded px-2 py-0.5 text-[10px] uppercase text-[#6B6864]"
+                                placeholder="Finish"
+                              />
+                            </td>
+
+                            {/* MRP */}
+                            <td className="py-2 px-2">
+                              <input
+                                type="number"
+                                step="1"
+                                value={item.mrp || ''}
+                                onChange={e => {
+                                  const nextMrp = parseFloat(e.target.value) || 0;
+                                  const nextOffer =
+                                    computedDisc > 0
+                                      ? Math.round(nextMrp * (1 - computedDisc / 100))
+                                      : nextMrp;
+                                  updateRow(item.id, { mrp: nextMrp, offerPrice: nextOffer });
+                                }}
+                                className="w-full border border-[#E7E5E2] bg-white rounded px-1.5 py-1 text-right font-mono text-[11px] text-[#6B6864]"
+                                placeholder="MRP"
+                              />
+                            </td>
+
+                            {/* Disc % */}
+                            <td className="py-2 px-2">
+                              <div className="relative">
+                                <input
+                                  type="number"
+                                  step="0.5"
+                                  min="0"
+                                  max="99"
+                                  value={computedDisc || ''}
+                                  onChange={e => {
+                                    const d = Math.max(0, Math.min(99, parseFloat(e.target.value) || 0));
+                                    const nextOffer = item.mrp > 0 ? Math.round(item.mrp * (1 - d / 100)) : item.offerPrice;
+                                    updateRow(item.id, { discountPercent: d, offerPrice: nextOffer });
+                                  }}
+                                  className="w-full border border-[#CBD5E1] bg-white rounded px-1.5 py-1 text-right font-mono text-[11px] font-semibold text-[#2E5E42]"
+                                  placeholder="0%"
+                                />
+                              </div>
+                            </td>
+
+                            {/* Offer Rate */}
+                            <td className="py-2 px-2">
+                              <input
+                                type="number"
+                                step="1"
+                                value={item.offerPrice || ''}
+                                onChange={e => {
+                                  const nextOffer = parseFloat(e.target.value) || 0;
+                                  const nextDisc =
+                                    item.mrp > 0
+                                      ? Number((((item.mrp - nextOffer) / item.mrp) * 100).toFixed(2))
+                                      : 0;
+                                  updateRow(item.id, { offerPrice: nextOffer, discountPercent: Math.max(0, nextDisc) });
+                                }}
+                                className="w-full border border-[#CBD5E1] bg-[#EBF1F7]/40 rounded px-1.5 py-1 text-right font-mono font-bold text-[#1E3A5F] text-[11px]"
+                                placeholder="Offer"
+                              />
+                            </td>
+
+                            {/* Qty (Pc) */}
+                            <td className="py-2 px-2">
+                              <input
+                                type="number"
+                                step="1"
+                                min="0"
+                                value={item.boxesOrQty || ''}
+                                onChange={e => updateRow(item.id, { boxesOrQty: parseFloat(e.target.value) || 0 })}
+                                className="w-full border border-[#E7E5E2] bg-white rounded px-1.5 py-1 text-right font-mono font-bold text-[11px]"
+                                placeholder="Qty"
+                              />
+                            </td>
+
+                            {/* Line Total */}
+                            <td className="py-2.5 px-2 text-right font-mono font-bold text-[#1C1B1A] text-[11px]">
+                              {item.boxesOrQty > 0
+                                ? `₹${calc.lineTotal.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`
+                                : <span className="text-[#94A3B8] font-normal">—</span>}
+                            </td>
+
+                            {/* Actions */}
+                            <td className="py-2 px-2">
+                              <div className="flex items-center justify-center gap-0.5">
+                                <button type="button" onClick={() => moveRowById(item.id, -1)} disabled={kIdx === 0} className="p-1 text-[#6B6864] hover:text-[#1C1B1A] disabled:opacity-25 cursor-pointer" title="Move Up">
+                                  <ArrowUp className="w-3.5 h-3.5" />
+                                </button>
+                                <button type="button" onClick={() => moveRowById(item.id, 1)} disabled={kIdx === sec.items.length - 1} className="p-1 text-[#6B6864] hover:text-[#1C1B1A] disabled:opacity-25 cursor-pointer" title="Move Down">
+                                  <ArrowDown className="w-3.5 h-3.5" />
+                                </button>
+                                <button type="button" onClick={() => removeRow(item.id)} className="p-1 text-[#6B6864] hover:text-red-600 hover:bg-red-50 rounded cursor-pointer" title="Remove">
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        })}
 
         <datalist id="tile-row-finishes">
           {TILE_FINISH_OPTIONS.map(f => <option key={f} value={f} />)}

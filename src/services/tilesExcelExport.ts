@@ -4,7 +4,8 @@ import {
   calculateTileItemTotals,
   createDefaultTileDetails,
   DEFAULT_TILE_TECHNICAL_SPECS,
-  DEFAULT_TILE_TERMS
+  DEFAULT_TILE_TERMS,
+  isKitchenOrCarysilItem
 } from '../utils/tilePresets';
 
 async function fetchImageDataUrl(url: string): Promise<string | null> {
@@ -49,7 +50,9 @@ export async function exportTilesQuotationToExcel(
 
   const sheet = workbook.addWorksheet('Tiles Selection Sheet');
   const details = quote.tileDetails || createDefaultTileDetails();
-  const items: TileQuoteItem[] = quote.tileItems || [];
+  const allItems: TileQuoteItem[] = quote.tileItems || [];
+  const items: TileQuoteItem[] = allItems.filter(it => !isKitchenOrCarysilItem(it));
+  const kitchenItems: TileQuoteItem[] = allItems.filter(it => isKitchenOrCarysilItem(it));
   const isSelectionOnly = details.quoteMode === 'selection_only';
   const showDesignName = details.hideDesignNameInExport !== true;
   const showBrand = details.hideBrandInExport !== true;
@@ -143,7 +146,7 @@ export async function exportTilesQuotationToExcel(
     const c = hRow.getCell(i + 1);
     c.value = colDef.header;
     c.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
-    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF008B9B' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A5F' } };
     c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
     c.border = {
       top: { style: 'thin' },
@@ -164,8 +167,10 @@ export async function exportTilesQuotationToExcel(
     const row = sheet.getRow(curRow);
     row.height = 64;
 
-    const finishVal = showBrand && item.brand
-      ? `${(item.finish || '-').toUpperCase()} (${item.brand.toUpperCase()})`
+    const rawBrand = (item.brand || '').trim().toUpperCase();
+    const displayBrand = rawBrand && rawBrand !== 'IMPORTED' && rawBrand !== 'OTHER' ? rawBrand : '';
+    const finishVal = showBrand && displayBrand
+      ? `${(item.finish || '-').toUpperCase()} (${displayBrand})`
       : (item.finish || '-').toUpperCase();
     const packVal =
       item.pricingUnit === 'sqft' && item.sqftPerBox > 0
@@ -309,6 +314,90 @@ export async function exportTilesQuotationToExcel(
     sheet.getCell(`A${curRow}`).value = `: ${t}`;
     curRow++;
   });
+
+  // Optional second worksheet for Kitchen / Carysil items (no Sq.Ft, with Disc %)
+  if (kitchenItems.length > 0) {
+    const kSheet = workbook.addWorksheet('Kitchen & Carysil');
+    const kCols = [
+      { header: 'Sr.', width: 6 },
+      { header: 'IMAGE', width: 22 },
+      { header: 'PRODUCT / MODEL & SKU', width: 34 },
+      { header: 'CATEGORY / FINISH', width: 24 },
+      { header: 'MRP (₹)', width: 14 },
+      { header: 'DISC %', width: 10 },
+      { header: 'OFFER RATE (₹)', width: 15 },
+      { header: 'QTY (PC)', width: 10 },
+      { header: 'TOTAL (₹)', width: 16 }
+    ];
+    kSheet.columns = kCols.map(c => ({ width: c.width }));
+    kSheet.mergeCells('A1:I1');
+    kSheet.getCell('A1').value = `${showroom.name} — KITCHEN & CARYSIL SELECTION`;
+    kSheet.getCell('A1').font = { bold: true, size: 13, color: { argb: 'FF1E3A5F' } };
+    kSheet.getCell('A2').value = `Client: ${quote.customer?.name || '-'}`;
+    kSheet.getCell('E2').value = `Quote #: ${quote.quoteNumber}`;
+
+    const khRow = kSheet.getRow(4);
+    khRow.height = 24;
+    kCols.forEach((colDef, i) => {
+      const c = khRow.getCell(i + 1);
+      c.value = colDef.header;
+      c.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A5F' } };
+      c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    });
+
+    let kRowIdx = 5;
+    let kSubtotal = 0;
+    for (let i = 0; i < kitchenItems.length; i++) {
+      const it = kitchenItems[i];
+      const calc = calculateTileItemTotals(it);
+      kSubtotal += calc.lineTotal;
+      const disc =
+        it.discountPercent !== undefined
+          ? it.discountPercent
+          : it.mrp > 0
+          ? Number((((it.mrp - it.offerPrice) / it.mrp) * 100).toFixed(2))
+          : 0;
+      const row = kSheet.getRow(kRowIdx);
+      row.height = 56;
+      const vals = [
+        i + 1,
+        '',
+        it.skuCode ? `${it.designName || '-'}\n(${it.skuCode})` : it.designName || '-',
+        `${(it.size || '-').toUpperCase()}\n${(it.finish || '-').toUpperCase()}`,
+        Number(it.mrp) || 0,
+        disc,
+        Number(it.offerPrice) || 0,
+        Number(it.boxesOrQty) || 0,
+        calc.lineTotal
+      ];
+      vals.forEach((v, idx) => {
+        const cell = row.getCell(idx + 1);
+        cell.value = v;
+        cell.alignment = { vertical: 'middle', horizontal: idx === 2 ? 'left' : 'center', wrapText: true };
+        if (idx === 4 || idx === 6 || idx === 8) cell.numFmt = '#,##0.00';
+        cell.border = { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } };
+      });
+      if (it.imageUrl) {
+        const dataUrl = await fetchImageDataUrl(it.imageUrl);
+        if (dataUrl) {
+          try {
+            const ext = dataUrl.includes('jpeg') || dataUrl.includes('jpg') ? 'jpeg' : 'png';
+            const imgId = workbook.addImage({ base64: dataUrl, extension: ext });
+            kSheet.addImage(imgId, { tl: { col: 1.15, row: kRowIdx - 1 + 0.1 }, ext: { width: 95, height: 60 } });
+          } catch {}
+        }
+      }
+      kRowIdx++;
+    }
+    kSheet.mergeCells(`A${kRowIdx}:H${kRowIdx}`);
+    kSheet.getCell(`A${kRowIdx}`).value = 'KITCHEN / CARYSIL TOTAL';
+    kSheet.getCell(`A${kRowIdx}`).font = { bold: true };
+    kSheet.getCell(`A${kRowIdx}`).alignment = { horizontal: 'right', vertical: 'middle' };
+    kSheet.getCell(`I${kRowIdx}`).value = kSubtotal;
+    kSheet.getCell(`I${kRowIdx}`).font = { bold: true };
+    kSheet.getCell(`I${kRowIdx}`).numFmt = '#,##0.00';
+  }
 
   const buf = await workbook.xlsx.writeBuffer();
   const blob = new Blob([buf], {

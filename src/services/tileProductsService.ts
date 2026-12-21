@@ -35,11 +35,37 @@ export function sharedProductToTileProduct(prod: GroheProduct): TileProduct {
 
 type TileListener = (tiles: TileProduct[]) => void;
 
-let tileCache: TileProduct[] = [];
-let hasFetchedOnce = false;
+const TILE_CACHE_KEY = 'kp_tile_products_cache_v1';
+const TILE_SYNC_KEY = 'kp_tile_products_sync_v1';
+
+let tileCache: TileProduct[] = (() => {
+  try {
+    const raw = localStorage.getItem(TILE_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return [];
+})();
+let lastSyncIso: string | null = (() => {
+  try {
+    return localStorage.getItem(TILE_SYNC_KEY);
+  } catch {
+    return null;
+  }
+})();
+let hasFetchedOnce = tileCache.length > 0 && Boolean(lastSyncIso);
 let inFlightFetch: Promise<TileProduct[]> | null = null;
 let realtimeStarted = false;
 const listeners = new Set<TileListener>();
+
+function persistTileCache(tiles: TileProduct[], syncIso: string) {
+  try {
+    localStorage.setItem(TILE_CACHE_KEY, JSON.stringify(tiles));
+    localStorage.setItem(TILE_SYNC_KEY, syncIso);
+  } catch {}
+}
 
 function notifyListeners() {
   for (const fn of listeners) {
@@ -96,27 +122,46 @@ export function getCachedTileProducts(): TileProduct[] {
 }
 
 export async function fetchAllTileProducts(force = false): Promise<TileProduct[]> {
-  if (hasFetchedOnce && !force) return tileCache;
   if (inFlightFetch) return inFlightFetch;
 
   inFlightFetch = (async () => {
     try {
       const pageSize = 1000;
-      const all: TileProduct[] = [];
+      const useDelta = !force && tileCache.length > 0 && Boolean(lastSyncIso);
+      const fetched: TileProduct[] = [];
+
       for (let offset = 0; ; offset += pageSize) {
-        const { data, error } = await supabase
+        let query = supabase
           .from('tile_products')
           .select('*')
           .order('brand', { ascending: true })
-          .order('design_name', { ascending: true })
-          .range(offset, offset + pageSize - 1);
+          .order('design_name', { ascending: true });
+        if (useDelta && lastSyncIso) {
+          query = query.gt('updated_at', lastSyncIso);
+        }
+        const { data, error } = await query.range(offset, offset + pageSize - 1);
         if (error) throw error;
         const batch = (data || []).map(mapRowToTileProduct);
-        all.push(...batch);
+        fetched.push(...batch);
         if (batch.length < pageSize) break;
       }
-      tileCache = all;
+
+      if (useDelta) {
+        if (fetched.length > 0) {
+          const map = new Map(tileCache.map(t => [t.skuCode, t]));
+          for (const t of fetched) map.set(t.skuCode, t);
+          tileCache = Array.from(map.values()).sort((a, b) =>
+            a.brand.localeCompare(b.brand) || a.designName.localeCompare(b.designName)
+          );
+        }
+      } else {
+        tileCache = fetched;
+      }
+
+      const maxUpdated = tileCache.reduce((acc, t) => (t.updatedAt && t.updatedAt > acc ? t.updatedAt : acc), lastSyncIso || '');
+      lastSyncIso = maxUpdated || new Date().toISOString();
       hasFetchedOnce = true;
+      persistTileCache(tileCache, lastSyncIso);
       notifyListeners();
       return tileCache;
     } finally {
@@ -270,7 +315,7 @@ export async function parseTileSpreadsheetFile(
 
         let sqftPerBox = colSqft >= 0 ? cleanNum(row[colSqft]) : 0;
         if (pricingUnit === 'sqft' && sqftPerBox <= 0) {
-          sqftPerBox = inferSqftPerBoxFromSize(rawSize) || 31;
+          sqftPerBox = inferSqftPerBoxFromSize(rawSize) || 32;
         }
 
         const brand = (rawBrand || defaultBrand || 'QUTONE').toUpperCase();

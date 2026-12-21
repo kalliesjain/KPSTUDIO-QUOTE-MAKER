@@ -395,7 +395,7 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
                           product.brand.toUpperCase().includes('AMERICAN')
                             ? 'bg-amber-50 text-amber-800 border-amber-200'
                             : product.brand.toUpperCase().includes('ASTRAL')
-                            ? 'bg-teal-50 text-teal-800 border-teal-200'
+                            ? 'bg-[#EAF3ED] text-[#2E5E42] border-[#CBE2D4]'
                             : product.brand.toUpperCase().includes('GROHE')
                             ? 'bg-blue-50 text-blue-800 border-blue-200'
                             : 'bg-purple-50 text-purple-800 border-purple-200'

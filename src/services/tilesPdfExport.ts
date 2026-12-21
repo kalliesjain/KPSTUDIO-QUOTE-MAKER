@@ -6,7 +6,8 @@ import {
   calculateTileItemTotals,
   createDefaultTileDetails,
   DEFAULT_TILE_TECHNICAL_SPECS,
-  DEFAULT_TILE_TERMS
+  DEFAULT_TILE_TERMS,
+  isKitchenOrCarysilItem
 } from '../utils/tilePresets';
 
 function formatTilesTimestamp(iso?: string): string {
@@ -458,6 +459,17 @@ export async function generateTilesSelectionPdf(
   const loadedImages = opts.showImageColumn ? await preloadTileImages(items) : new Map<string, string>();
   const tableStartY = drawTilesTopHeader(doc, quote, showroom, opts, pageWidth, margin);
 
+  const tilesItems = items.filter(it => !isKitchenOrCarysilItem(it));
+  const kitchenMap = new Map<string, TileQuoteItem[]>();
+  for (const it of items) {
+    if (!isKitchenOrCarysilItem(it)) continue;
+    const sec = (it.sectionName || '').trim() || 'Kitchen / Carysil';
+    if (!kitchenMap.has(sec)) kitchenMap.set(sec, []);
+    kitchenMap.get(sec)!.push(it);
+  }
+  const kitchenGroups = Array.from(kitchenMap.entries()).map(([name, groupItems]) => ({ name, items: groupItems }));
+  const hasKitchen = kitchenGroups.length > 0;
+
   // Build visible columns dynamically and normalize weights to exactly 192mm
   type ColKey = 'sr' | 'image' | 'name' | 'finish' | 'size' | 'pack' | 'area' | 'mrp' | 'offer' | 'box' | 'sqft' | 'total';
   interface ColDef { key: ColKey; header: string; weight: number; align?: 'left' | 'center' | 'right' }
@@ -490,7 +502,7 @@ export async function generateTilesSelectionPdf(
   const rowImageMap = new Map<number, string>();
   const bodyRows: any[] = [];
 
-  items.forEach((item, idx) => {
+  tilesItems.forEach((item, idx) => {
     const calc = calculateTileItemTotals(item);
     itemsSubtotal += calc.lineTotal;
 
@@ -498,9 +510,11 @@ export async function generateTilesSelectionPdf(
       rowImageMap.set(idx, loadedImages.get(item.id)!);
     }
 
+    const rawBrand = (item.brand || '').trim().toUpperCase();
+    const displayBrand = rawBrand && rawBrand !== 'IMPORTED' && rawBrand !== 'OTHER' ? rawBrand : '';
     const finishText =
-      opts.showBrandColumn && item.brand
-        ? `${(item.finish || '-').toUpperCase()}\n(${item.brand.toUpperCase()})`
+      opts.showBrandColumn && displayBrand
+        ? `${(item.finish || '-').toUpperCase()}\n(${displayBrand})`
         : (item.finish || '-').toUpperCase();
     const packText =
       item.pricingUnit === 'sqft' && item.sqftPerBox > 0
@@ -527,7 +541,7 @@ export async function generateTilesSelectionPdf(
     bodyRows.push(columns.map(c => cellByKey[c.key]));
   });
 
-  if (opts.includeGrandTotalRow && opts.showTotalColumn) {
+  if (tilesItems.length > 0 && opts.includeGrandTotalRow && opts.showTotalColumn && !hasKitchen) {
     const labelSpan = columns.length - 1;
     bodyRows.push([
       { content: 'SUBTOTAL', colSpan: labelSpan, styles: { halign: 'right' as const, fontSize: 7.2, fontStyle: 'bold' as const } },
@@ -584,7 +598,12 @@ export async function generateTilesSelectionPdf(
         }
       }
     ]);
-  } else if (!opts.showQtyAndSqftColumns && !opts.showTotalColumn) {
+  } else if (tilesItems.length > 0 && opts.includeGrandTotalRow && opts.showTotalColumn && hasKitchen) {
+    bodyRows.push([
+      { content: 'TILES SUBTOTAL', colSpan: columns.length - 1, styles: { halign: 'right' as const, fontSize: 7.2, fontStyle: 'bold' as const } },
+      { content: formatPlainTwoDec(itemsSubtotal), styles: { fontStyle: 'bold' as const, halign: 'center' as const } }
+    ]);
+  } else if (tilesItems.length > 0 && !opts.showQtyAndSqftColumns && !opts.showTotalColumn && !hasKitchen) {
     bodyRows.push([
       {
         content: 'NOTE: TILE SELECTION & RATE PROPOSAL ONLY — Final Box Quantities & Total Invoice will be confirmed after site measurement.',
@@ -607,80 +626,230 @@ export async function generateTilesSelectionPdf(
   });
 
   const runAutoTable: any = typeof autoTable === 'function' ? autoTable : (autoTable as any).default;
+  let currentY = tableStartY;
 
-  runAutoTable(doc, {
-    startY: tableStartY,
-    margin: { top: 12, left: margin, right: margin, bottom: 10 },
-    head: [columns.map(c => c.header)],
-    body: bodyRows,
-    theme: 'grid',
-    rowPageBreak: 'avoid',
-    styles: {
-      lineColor: [203, 213, 225],
-      lineWidth: 0.2,
-      textColor: [15, 23, 42],
-      valign: 'middle',
-      halign: 'center',
-      overflow: 'linebreak'
-    },
-    headStyles: {
-      fillColor: [30, 58, 95],
-      textColor: [255, 255, 255],
-      fontStyle: 'bold',
-      fontSize: 6.7,
-      halign: 'center',
-      valign: 'middle',
-      cellPadding: { top: 1.8, bottom: 1.8, left: 0.8, right: 0.8 },
-      lineColor: [30, 58, 95],
-      lineWidth: 0.22
-    },
-    bodyStyles: {
-      fontSize: 7,
-      cellPadding: { top: 1.3, bottom: 1.3, left: 1.2, right: 1.2 },
-      minCellHeight: 6
-    },
-    columnStyles,
-    willDrawCell: (data: any) => {
-      if (data.section === 'body' && data.row.index >= items.length) {
-        data.cell.styles.minCellHeight = 6.2;
+  if (tilesItems.length > 0) {
+    runAutoTable(doc, {
+      startY: currentY,
+      margin: { top: 12, left: margin, right: margin, bottom: 10 },
+      head: [columns.map(c => c.header)],
+      body: bodyRows,
+      theme: 'grid',
+      rowPageBreak: 'avoid',
+      styles: {
+        lineColor: [203, 213, 225],
+        lineWidth: 0.2,
+        textColor: [15, 23, 42],
+        valign: 'middle',
+        halign: 'center',
+        overflow: 'linebreak'
+      },
+      headStyles: {
+        fillColor: [30, 58, 95],
+        textColor: [255, 255, 255],
+        fontStyle: 'bold',
+        fontSize: 6.7,
+        halign: 'center',
+        valign: 'middle',
+        cellPadding: { top: 1.8, bottom: 1.8, left: 0.8, right: 0.8 },
+        lineColor: [30, 58, 95],
+        lineWidth: 0.22
+      },
+      bodyStyles: {
+        fontSize: 7,
+        cellPadding: { top: 1.3, bottom: 1.3, left: 1.2, right: 1.2 },
+        minCellHeight: 6
+      },
+      columnStyles,
+      willDrawCell: (data: any) => {
+        if (data.section === 'body' && data.row.index >= tilesItems.length) {
+          data.cell.styles.minCellHeight = 6.2;
+        }
+      },
+      didDrawCell: (data: any) => {
+        if (imgColIdx < 0) return;
+        if (data.section !== 'body' || data.column.index !== imgColIdx) return;
+        if (data.row.index >= tilesItems.length) return;
+
+        const imgData = rowImageMap.get(data.row.index);
+        const cell = data.cell;
+        const maxW = cell.width - 2.6;
+        const maxH = cell.height - 2.2;
+
+        if (imgData) {
+          try {
+            const props = doc.getImageProperties(imgData);
+            const scale = Math.min(maxW / props.width, maxH / props.height);
+            const w = props.width * scale;
+            const h = props.height * scale;
+            doc.addImage(
+              imgData,
+              inferImageFormat(imgData),
+              cell.x + (cell.width - w) / 2,
+              cell.y + (cell.height - h) / 2,
+              w,
+              h,
+              `tile_${data.row.index}`,
+              'FAST'
+            );
+            return;
+          } catch {}
+        }
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(5.4);
+        doc.setTextColor(148, 163, 184);
+        doc.text('NO IMG', cell.x + cell.width / 2, cell.y + cell.height / 2 + 1, { align: 'center' });
       }
-    },
-    didDrawCell: (data: any) => {
-      if (imgColIdx < 0) return;
-      if (data.section !== 'body' || data.column.index !== imgColIdx) return;
-      if (data.row.index >= items.length) return;
+    });
+    currentY = ((doc as any).lastAutoTable?.finalY || currentY + 30) + 4;
+  }
 
-      const imgData = rowImageMap.get(data.row.index);
-      const cell = data.cell;
-      const maxW = cell.width - 2.6;
-      const maxH = cell.height - 2.2;
-
-      if (imgData) {
-        try {
-          const props = doc.getImageProperties(imgData);
-          const scale = Math.min(maxW / props.width, maxH / props.height);
-          const w = props.width * scale;
-          const h = props.height * scale;
-          doc.addImage(
-            imgData,
-            inferImageFormat(imgData),
-            cell.x + (cell.width - w) / 2,
-            cell.y + (cell.height - h) / 2,
-            w,
-            h,
-            `tile_${data.row.index}`,
-            'FAST'
-          );
-          return;
-        } catch {}
-      }
-
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(5.4);
-      doc.setTextColor(148, 163, 184);
-      doc.text('NO IMG', cell.x + cell.width / 2, cell.y + cell.height / 2 + 1, { align: 'center' });
+  // Render dedicated Kitchen / Carysil section(s) with Disc % and no Sq.Ft
+  let kitchenGrandSubtotal = 0;
+  for (let gIdx = 0; gIdx < kitchenGroups.length; gIdx++) {
+    const grp = kitchenGroups[gIdx];
+    if (currentY > pageHeight - 36) {
+      doc.addPage();
+      currentY = 14;
     }
-  });
+
+    doc.setFillColor(253, 246, 233);
+    doc.setDrawColor(242, 220, 179);
+    doc.roundedRect(margin, currentY, printableW, 6.2, 1, 1, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(30, 58, 95);
+    doc.text(`SECTION: ${grp.name.toUpperCase()}`, margin + 3, currentY + 4.3);
+    currentY += 7.2;
+
+    type KColKey = 'sr' | 'image' | 'name' | 'category' | 'mrp' | 'disc' | 'offer' | 'qty' | 'total';
+    const kRawCols: { key: KColKey; header: string; weight: number; align?: 'left' | 'center' | 'right' }[] = [];
+    if (opts.showSerialNumberColumn) kRawCols.push({ key: 'sr', header: 'Sr.', weight: 8 });
+    if (opts.showImageColumn) kRawCols.push({ key: 'image', header: 'IMAGE', weight: 24 });
+    kRawCols.push({ key: 'name', header: 'PRODUCT / MODEL & SKU', weight: 44, align: 'left' });
+    kRawCols.push({ key: 'category', header: 'CATEGORY / FINISH', weight: 28 });
+    if (opts.showMrpColumn) kRawCols.push({ key: 'mrp', header: 'MRP', weight: 16 });
+    if (opts.showMrpColumn && opts.showOfferRateColumn) kRawCols.push({ key: 'disc', header: 'DISC %', weight: 13 });
+    if (opts.showOfferRateColumn) kRawCols.push({ key: 'offer', header: 'OFFER\nRATE', weight: 17 });
+    if (opts.showQtyAndSqftColumns) kRawCols.push({ key: 'qty', header: 'QTY', weight: 11 });
+    if (opts.showTotalColumn) kRawCols.push({ key: 'total', header: 'TOTAL', weight: 21 });
+
+    const kTotalW = kRawCols.reduce((s, c) => s + c.weight, 0);
+    const kCols = kRawCols.map(c => ({ ...c, width: Number(((c.weight / kTotalW) * printableW).toFixed(2)) }));
+    const kImgColIdx = kCols.findIndex(c => c.key === 'image');
+    const kColStyles: Record<number, { cellWidth: number; halign?: 'left' | 'center' | 'right' }> = {};
+    kCols.forEach((col, i) => {
+      kColStyles[i] = { cellWidth: col.width, ...(col.align ? { halign: col.align } : {}) };
+    });
+
+    const kImgMap = new Map<number, string>();
+    let secSubtotal = 0;
+    const kRows: any[] = grp.items.map((item, idx) => {
+      const calc = calculateTileItemTotals(item);
+      secSubtotal += calc.lineTotal;
+      if (loadedImages.has(item.id)) kImgMap.set(idx, loadedImages.get(item.id)!);
+
+      const discVal =
+        item.discountPercent !== undefined
+          ? item.discountPercent
+          : item.mrp > 0
+          ? Number((((item.mrp - item.offerPrice) / item.mrp) * 100).toFixed(1))
+          : 0;
+
+      const labelParts = [(item.designName || '').trim() || '-'];
+      if (item.skuCode) labelParts.push(`SKU: ${item.skuCode}`);
+
+      const cellByKey: Record<KColKey, any> = {
+        sr: String(idx + 1),
+        image: { content: '', styles: { minCellHeight: 16.5 } },
+        name: { content: labelParts.join('\n'), styles: { fontStyle: 'bold' as const, halign: 'left' as const, fontSize: 6.8 } },
+        category: `${(item.size || '-').toUpperCase()}\n${(item.finish || '-').toUpperCase()}`,
+        mrp: formatPlainTwoDec(item.mrp),
+        disc: discVal > 0 ? `${discVal}%` : '-',
+        offer: formatPlainTwoDec(item.offerPrice),
+        qty: String(Number(item.boxesOrQty) || 0),
+        total: formatPlainTwoDec(calc.lineTotal)
+      };
+      return kCols.map(c => cellByKey[c.key]);
+    });
+
+    kitchenGrandSubtotal += secSubtotal;
+
+    if (opts.includeGrandTotalRow && opts.showTotalColumn) {
+      const span = kCols.length - 1;
+      kRows.push([
+        { content: `${grp.name.toUpperCase()} SUBTOTAL`, colSpan: span, styles: { halign: 'right' as const, fontSize: 7.2, fontStyle: 'bold' as const } },
+        { content: formatPlainTwoDec(secSubtotal), styles: { fontStyle: 'bold' as const, halign: 'center' as const } }
+      ]);
+
+      if (gIdx === kitchenGroups.length - 1) {
+        let chargesSum = 0;
+        (details.extraCharges || []).forEach(charge => {
+          const amt = Number(charge.amount) || 0;
+          if (!charge.label && amt === 0) return;
+          chargesSum += amt;
+          kRows.push([
+            { content: (charge.label || 'EXTRA CHARGE').toUpperCase(), colSpan: span, styles: { halign: 'right' as const, fontSize: 7.1 } },
+            { content: formatPlainTwoDec(amt), styles: { halign: 'center' as const, fontSize: 7.2 } }
+          ]);
+        });
+        if (quote.extraLumpSumDiscount > 0) {
+          kRows.push([
+            { content: 'EXTRA DISCOUNT', colSpan: span, styles: { halign: 'right' as const, fontSize: 7.1 } },
+            { content: `-${formatPlainTwoDec(quote.extraLumpSumDiscount)}`, styles: { halign: 'center' as const, fontSize: 7.2 } }
+          ]);
+        }
+        const combinedGrand = Math.max(0, itemsSubtotal + kitchenGrandSubtotal + chargesSum - (quote.extraLumpSumDiscount || 0));
+        kRows.push([
+          {
+            content: 'TOTAL',
+            colSpan: span,
+            styles: { halign: 'right' as const, fontStyle: 'bold' as const, fontSize: 8, fillColor: [235, 241, 247] as [number, number, number], textColor: [30, 58, 95] as [number, number, number] }
+          },
+          {
+            content: formatIndianTwoDec(combinedGrand),
+            styles: { halign: 'center' as const, fontStyle: 'bold' as const, fontSize: 8.1, fillColor: [235, 241, 247] as [number, number, number], textColor: [30, 58, 95] as [number, number, number] }
+          }
+        ]);
+      }
+    }
+
+    runAutoTable(doc, {
+      startY: currentY,
+      margin: { top: 12, left: margin, right: margin, bottom: 10 },
+      head: [kCols.map(c => c.header)],
+      body: kRows,
+      theme: 'grid',
+      rowPageBreak: 'avoid',
+      styles: { lineColor: [203, 213, 225], lineWidth: 0.2, textColor: [15, 23, 42], valign: 'middle', halign: 'center', overflow: 'linebreak' },
+      headStyles: { fillColor: [30, 58, 95], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 6.7, halign: 'center', valign: 'middle', cellPadding: { top: 1.8, bottom: 1.8, left: 0.8, right: 0.8 }, lineColor: [30, 58, 95], lineWidth: 0.22 },
+      bodyStyles: { fontSize: 7, cellPadding: { top: 1.3, bottom: 1.3, left: 1.2, right: 1.2 }, minCellHeight: 6 },
+      columnStyles: kColStyles,
+      didDrawCell: (data: any) => {
+        if (kImgColIdx < 0 || data.section !== 'body' || data.column.index !== kImgColIdx || data.row.index >= grp.items.length) return;
+        const imgData = kImgMap.get(data.row.index);
+        const cell = data.cell;
+        const maxW = cell.width - 2.6;
+        const maxH = cell.height - 2.2;
+        if (imgData) {
+          try {
+            const props = doc.getImageProperties(imgData);
+            const scale = Math.min(maxW / props.width, maxH / props.height);
+            const w = props.width * scale;
+            const h = props.height * scale;
+            doc.addImage(imgData, inferImageFormat(imgData), cell.x + (cell.width - w) / 2, cell.y + (cell.height - h) / 2, w, h, `k_${gIdx}_${data.row.index}`, 'FAST');
+            return;
+          } catch {}
+        }
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(5.4);
+        doc.setTextColor(148, 163, 184);
+        doc.text('NO IMG', cell.x + cell.width / 2, cell.y + cell.height / 2 + 1, { align: 'center' });
+      }
+    });
+    currentY = ((doc as any).lastAutoTable?.finalY || currentY + 30) + 4;
+  }
 
   const finalY = (doc as any).lastAutoTable?.finalY || tableStartY + 30;
   drawTilesClosingBlock(doc, quote, showroom, opts, finalY, pageWidth, pageHeight, margin);

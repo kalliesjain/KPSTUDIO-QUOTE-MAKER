@@ -8,17 +8,19 @@ export interface TileSizePreset {
 }
 
 export const TILE_SIZE_PRESETS: TileSizePreset[] = [
-  { size: '1200*2400', sqftPerBox: 31, defaultUnit: 'sqft', label: '1200*2400 (31 sq.ft/box • 1 pc)' },
-  { size: '1200*1800', sqftPerBox: 46.5, defaultUnit: 'sqft', label: '1200*1800 (46.5 sq.ft/box • 2 pcs)' },
-  { size: '800*2400', sqftPerBox: 20.67, defaultUnit: 'sqft', label: '800*2400 (20.67 sq.ft/box • 1 pc)' },
-  { size: '800*1600', sqftPerBox: 27.55, defaultUnit: 'sqft', label: '800*1600 (27.55 sq.ft/box • 2 pcs)' },
-  { size: '600*1200', sqftPerBox: 23.25, defaultUnit: 'sqft', label: '600*1200 (23.25 sq.ft/box • 3 pcs)' },
-  { size: '600*600', sqftPerBox: 15.5, defaultUnit: 'sqft', label: '600*600 (15.50 sq.ft/box • 4 pcs)' },
-  { size: '500*500', sqftPerBox: 8.07, defaultUnit: 'sqft', label: '500*500 15mm (8.07 sq.ft/box • 3 pcs)' },
-  { size: '200*1200', sqftPerBox: 12.92, defaultUnit: 'sqft', label: '200*1200 Plank (12.92 sq.ft/box • 5 pcs)' },
+  { size: '1200*2400', sqftPerBox: 32, defaultUnit: 'sqft', label: '1200*2400 (32 sq.ft/box • 1 pc)' },
+  { size: '1200*1800', sqftPerBox: 48, defaultUnit: 'sqft', label: '1200*1800 (48 sq.ft/box • 2 pcs)' },
+  { size: '800*2400', sqftPerBox: 21, defaultUnit: 'sqft', label: '800*2400 (21 sq.ft/box • 1 pc)' },
+  { size: '800*1600', sqftPerBox: 28, defaultUnit: 'sqft', label: '800*1600 (28 sq.ft/box • 2 pcs)' },
+  { size: '600*1200', sqftPerBox: 24, defaultUnit: 'sqft', label: '600*1200 (24 sq.ft/box • 3 pcs)' },
+  { size: '600*1200 (2 pc)', sqftPerBox: 16, defaultUnit: 'sqft', label: '600*1200 (16 sq.ft/box • 2 pcs)' },
+  { size: '600*600', sqftPerBox: 16, defaultUnit: 'sqft', label: '600*600 (16 sq.ft/box • 4 pcs)' },
+  { size: '500*500', sqftPerBox: 8.5, defaultUnit: 'sqft', label: '500*500 15mm (8.5 sq.ft/box • 3 pcs)' },
+  { size: '200*1200', sqftPerBox: 13, defaultUnit: 'sqft', label: '200*1200 Plank (13 sq.ft/box • 5 pcs)' },
   { size: '800*800', sqftPerBox: 21, defaultUnit: 'sqft', label: '800*800 (21 sq.ft/box)' },
-  { size: '300*600', sqftPerBox: 9.68, defaultUnit: 'sqft', label: '300*600 (9.68 sq.ft/box)' },
+  { size: '300*600', sqftPerBox: 10, defaultUnit: 'sqft', label: '300*600 (10 sq.ft/box)' },
   { size: '300*450', sqftPerBox: 9, defaultUnit: 'sqft', label: '300*450 (9 sq.ft/box)' },
+  { size: '12*18', sqftPerBox: 9, defaultUnit: 'sqft', label: '12*18 Wall (9 sq.ft/box)' },
   { size: '24X18X8', sqftPerBox: 0, defaultUnit: 'piece', label: '24X18X8 Kitchen Sink (Per Piece)' }
 ];
 
@@ -137,18 +139,28 @@ export function inferSqftPerBoxFromSize(rawSize: string): number {
   );
   if (exactPreset) return exactPreset.sqftPerBox;
 
-  if (norm.includes('1200*2400')) return 31;
-  if (norm.includes('1200*1800')) return 46.5;
-  if (norm.includes('800*2400')) return 20.67;
-  if (norm.includes('800*1600')) return 27.55;
-  if (norm.includes('600*1200')) return 23.25;
-  if (norm.includes('600*600')) return 15.5;
-  if (norm.includes('500*500')) return 8.07;
-  if (norm.includes('200*1200')) return 12.92;
+  if (norm.includes('1200*2400')) return 32;
+  if (norm.includes('1200*1800')) return 48;
+  if (norm.includes('800*2400')) return 21;
+  if (norm.includes('800*1600')) return 28;
+  if (norm.includes('600*1200')) return 24;
+  if (norm.includes('600*600')) return 16;
+  if (norm.includes('500*500')) return 8.5;
+  if (norm.includes('200*1200')) return 13;
   if (norm.includes('800*800')) return 21;
-  if (norm.includes('300*600')) return 9.68;
+  if (norm.includes('300*600')) return 10;
   if (norm.includes('300*450')) return 9;
+  if (norm.includes('12*18')) return 9;
   return 0;
+}
+
+export function isKitchenOrCarysilItem(
+  item: Pick<TileQuoteItem, 'brand' | 'pricingUnit' | 'sectionName'>
+): boolean {
+  const sec = (item.sectionName || '').trim().toLowerCase();
+  if (sec && sec !== 'tiles' && sec !== 'tiles & surfaces') return true;
+  if ((item.brand || '').toUpperCase().includes('CARYSIL')) return true;
+  return item.pricingUnit === 'piece';
 }
 
 export interface TileLineCalculation {
