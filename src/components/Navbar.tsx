@@ -8,14 +8,16 @@ import {
   LogOut,
   Users,
   Layers,
-  Bath
+  Bath,
+  IndianRupee,
+  Truck
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { QuoteDivision } from '../types';
 
 interface NavbarProps {
-  activeTab: 'welcome' | 'builder' | 'catalog' | 'history' | 'settings' | 'users';
-  setActiveTab: (tab: 'welcome' | 'builder' | 'catalog' | 'history' | 'settings' | 'users') => void;
+  activeTab: 'welcome' | 'builder' | 'catalog' | 'history' | 'payments' | 'deliveries' | 'settings' | 'users';
+  setActiveTab: (tab: 'welcome' | 'builder' | 'catalog' | 'history' | 'payments' | 'deliveries' | 'settings' | 'users') => void;
   activeDivision: QuoteDivision;
   setActiveDivision: (div: QuoteDivision) => void;
   itemCount: number;
@@ -133,6 +135,32 @@ export const Navbar: React.FC<NavbarProps> = ({
             </button>
 
             <button
+              id="nav-tab-payments"
+              onClick={() => setActiveTab('payments')}
+              className={`flex items-center space-x-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                activeTab === 'payments'
+                  ? 'bg-[#1E3A5F] text-white shadow-xs'
+                  : 'text-[#6B6864] hover:text-[#1C1B1A] hover:bg-[#F5F4F0]'
+              }`}
+            >
+              <IndianRupee className="w-3.5 h-3.5" />
+              <span>Payments</span>
+            </button>
+
+            <button
+              id="nav-tab-deliveries"
+              onClick={() => setActiveTab('deliveries')}
+              className={`flex items-center space-x-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                activeTab === 'deliveries'
+                  ? 'bg-[#1E3A5F] text-white shadow-xs'
+                  : 'text-[#6B6864] hover:text-[#1C1B1A] hover:bg-[#F5F4F0]'
+              }`}
+            >
+              <Truck className="w-3.5 h-3.5" />
+              <span>Deliveries</span>
+            </button>
+
+            <button
               id="nav-tab-catalog"
               onClick={() => setActiveTab('catalog')}
               className={`flex items-center space-x-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
@@ -236,6 +264,20 @@ export const Navbar: React.FC<NavbarProps> = ({
         >
           <FileText className="w-4 h-4" />
           <span className="text-[10px] mt-0.5">Quotes</span>
+        </button>
+        <button
+          onClick={() => setActiveTab('payments')}
+          className={`flex flex-col items-center py-1 px-2 rounded-lg ${activeTab === 'payments' ? 'text-[#1E3A5F] font-bold' : 'text-[#6B6864]'}`}
+        >
+          <IndianRupee className="w-4 h-4" />
+          <span className="text-[10px] mt-0.5">Payments</span>
+        </button>
+        <button
+          onClick={() => setActiveTab('deliveries')}
+          className={`flex flex-col items-center py-1 px-2 rounded-lg ${activeTab === 'deliveries' ? 'text-[#1E3A5F] font-bold' : 'text-[#6B6864]'}`}
+        >
+          <Truck className="w-4 h-4" />
+          <span className="text-[10px] mt-0.5">Deliveries</span>
         </button>
         <button
           onClick={() => setActiveTab('catalog')}

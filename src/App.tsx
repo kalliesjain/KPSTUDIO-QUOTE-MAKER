@@ -12,6 +12,8 @@ const QuoteHistory = lazy(() => import('./components/QuoteHistory').then(m => ({
 const ProductCatalogModal = lazy(() => import('./components/ProductCatalogModal').then(m => ({ default: m.ProductCatalogModal })));
 const ShowroomSettingsModal = lazy(() => import('./components/ShowroomSettingsModal').then(m => ({ default: m.ShowroomSettingsModal })));
 const UserManagement = lazy(() => import('./components/UserManagement').then(m => ({ default: m.UserManagement })));
+const PaymentsDashboard = lazy(() => import('./components/PaymentsDashboard').then(m => ({ default: m.PaymentsDashboard })));
+const DeliveriesDashboard = lazy(() => import('./components/DeliveriesDashboard').then(m => ({ default: m.DeliveriesDashboard })));
 
 const TabLoadingFallback = () => (
   <div className="py-16 text-center text-xs font-mono text-[#6B6864]">
@@ -47,7 +49,7 @@ import { useAuth } from './context/AuthContext';
 
 export function App() {
   const { currentUser, userProfile } = useAuth();
-  const [activeTab, setActiveTab] = useState<'welcome' | 'builder' | 'catalog' | 'history' | 'settings' | 'users'>('welcome');
+  const [activeTab, setActiveTab] = useState<'welcome' | 'builder' | 'catalog' | 'history' | 'payments' | 'deliveries' | 'settings' | 'users'>('welcome');
   const [activeDivision, setActiveDivision] = useState<QuoteDivision>('bathware');
 
   const [quote, setQuote] = useState<Quotation>(() => normalizeQuote(getDraftQuote()));
@@ -482,6 +484,20 @@ export function App() {
               />
             )}
           </div>
+        )}
+
+        {/* Payments Tab View */}
+        {activeTab === 'payments' && (
+          <Suspense fallback={<TabLoadingFallback />}>
+            <PaymentsDashboard showroom={showroom} />
+          </Suspense>
+        )}
+
+        {/* Deliveries & Challans Tab View */}
+        {activeTab === 'deliveries' && (
+          <Suspense fallback={<TabLoadingFallback />}>
+            <DeliveriesDashboard showroom={showroom} />
+          </Suspense>
         )}
 
         {/* Settings View */}

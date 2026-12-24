@@ -294,3 +294,62 @@ export interface TeamUserProfile {
   approvedBy?: string;
 }
 
+export type PaymentMode = 'Cash' | 'UPI' | 'RTGS / NEFT' | 'Cheque' | 'Card' | 'Other';
+export type ChequeStatus = 'Cleared' | 'Pending' | 'Bounced';
+
+export interface ClientPayment {
+  id: string;
+  quotationId: string;
+  clientKey: string;
+  customerName: string;
+  customerPhone: string;
+  amount: number;
+  paymentDate: string; // YYYY-MM-DD
+  mode: PaymentMode;
+  chequeStatus: ChequeStatus;
+  referenceNo: string;
+  notes: string;
+  recordedBy: string;
+  recordedByEmail: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ChallanStatus = 'Draft' | 'Dispatched' | 'Delivered' | 'Cancelled';
+
+export interface DeliveryChallanItem {
+  id: string;
+  challanId: string;
+  itemRefId: string;
+  skuCode: string;
+  itemName: string;
+  brand: string;
+  sizeOrSpec: string;
+  areaOrSection: string;
+  unit: string;
+  orderedQty: number;
+  dispatchedQty: number;
+  batchShade: string;
+}
+
+export interface DeliveryChallan {
+  id: string;
+  challanNumber: string;
+  quotationId: string;
+  clientKey: string;
+  customerName: string;
+  customerPhone: string;
+  siteAddress: string;
+  dispatchDate: string; // YYYY-MM-DD
+  vehicleNo: string;
+  driverName: string;
+  driverPhone: string;
+  status: ChallanStatus;
+  notes: string;
+  createdBy: string;
+  createdByEmail: string;
+  createdAt: string;
+  updatedAt: string;
+  items: DeliveryChallanItem[];
+}
+

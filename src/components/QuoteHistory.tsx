@@ -29,7 +29,8 @@ import {
   ChevronRight,
   Copy,
   MessageCircle,
-  ChevronDown
+  ChevronDown,
+  IndianRupee
 } from 'lucide-react';
 import {
   SavedQuoteSummary,
@@ -63,6 +64,8 @@ import { PIPELINE_STATUSES, normalizePipelineStatus } from '../utils/pipelineUti
 import { getFollowUpDueInfo, createFollowUpEntry } from '../utils/followUpUtils';
 import { FollowUpModal } from './FollowUpModal';
 import { QuoteDetailDrawer } from './QuoteDetailDrawer';
+import { ClientLedgerModal } from './ClientLedgerModal';
+import { fetchAllPaymentSummaries } from '../services/clientLedgerService';
 
 interface QuoteHistoryProps {
   onLoadQuote: (quote: Quotation) => void;
@@ -105,6 +108,8 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
   const [drawerQuoteId, setDrawerQuoteId] = useState<string | null>(null);
   const [drawerInitialTab, setDrawerInitialTab] = useState<'revisions' | 'followups'>('revisions');
   const [followUpTargetId, setFollowUpTargetId] = useState<string | null>(null);
+  const [ledgerTargetId, setLedgerTargetId] = useState<string | null>(null);
+  const [paymentSummaries, setPaymentSummaries] = useState<Record<string, { clearedPaid: number; pendingCheque: number; count: number }>>({});
   const [actionNotice, setActionNotice] = useState<{
     message: string;
     type: 'success' | 'info' | 'error';
@@ -142,6 +147,18 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
     return () => {
       if (unsubscribe) unsubscribe();
     };
+  }, [currentUser, authLoading]);
+
+  const refreshLedgerSummaries = async () => {
+    if (!currentUser) return;
+    const pMap = await fetchAllPaymentSummaries();
+    setPaymentSummaries(pMap);
+  };
+
+  useEffect(() => {
+    if (currentUser && !authLoading) {
+      refreshLedgerSummaries();
+    }
   }, [currentUser, authLoading]);
 
   const showTemporaryNotice = (
@@ -711,6 +728,15 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
 
       <button
         type="button"
+        onClick={() => setLedgerTargetId(q.id)}
+        className="p-1.5 text-[#2E5E42] hover:bg-[#EAF3ED] rounded-lg transition-colors cursor-pointer"
+        title="Payments & Balance Ledger"
+      >
+        <IndianRupee className="w-3.5 h-3.5" />
+      </button>
+
+      <button
+        type="button"
         onClick={() => handleClone(q.id)}
         className="p-1.5 text-[#6B6864] hover:text-[#1E3A5F] hover:bg-[#EBF1F7] rounded-lg transition-colors cursor-pointer"
         title="Clone into a new draft quote"
@@ -1244,6 +1270,23 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
                         <div className="text-[11px] font-mono text-[#6B6864]">
                           {q.itemCount} units
                         </div>
+                        {(() => {
+                          const pSum = paymentSummaries[q.id];
+                          if (!pSum || pSum.count === 0) return null;
+                          const due = Math.max(0, (q.totalAmount || 0) - (pSum.clearedPaid || 0));
+                          return (
+                            <div className="mt-1 flex flex-wrap justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setLedgerTargetId(q.id)}
+                                className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-[#EAF3ED] text-[#2E5E42] border border-[#CBE2D4] cursor-pointer"
+                                title={`Cleared Paid: ₹${pSum.clearedPaid.toLocaleString('en-IN')} • Due: ₹${due.toLocaleString('en-IN')}`}
+                              >
+                                Paid ₹{pSum.clearedPaid.toLocaleString('en-IN')}
+                              </button>
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* Actions */}
@@ -1544,6 +1587,15 @@ export const QuoteHistory: React.FC<QuoteHistoryProps> = ({
             ? handleSaveFollowUp(followUpTargetSummary.id, payload)
             : Promise.resolve()
         }
+      />
+
+      {/* Client Payments Modal */}
+      <ClientLedgerModal
+        isOpen={!!ledgerTargetId}
+        onClose={() => setLedgerTargetId(null)}
+        quoteSummary={quotes.find(q => q.id === ledgerTargetId) || null}
+        showroom={showroom}
+        onChanged={refreshLedgerSummaries}
       />
 
       {/* Admin Permanent Delete Confirmation Modal */}
