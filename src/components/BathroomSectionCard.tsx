@@ -14,7 +14,7 @@ import {
   Tag
 } from 'lucide-react';
 import { QuoteSection, QuoteItem, GroheProduct } from '../types';
-import { calculateSectionTotals } from '../utils/quoteUtils';
+import { calculateSectionTotals, getEffectiveItemDiscount } from '../utils/quoteUtils';
 import { getAllGroheProducts, subscribeToProductsUpdate } from '../services/productStorage';
 import { searchMatchProduct, normalizeCode, getNumericCore } from '../utils/productSearch';
 import { formatInrPrice } from '../utils/productSanitizer';
@@ -26,6 +26,7 @@ interface BathroomSectionCardProps {
   sectionIndex: number;
   totalSections: number;
   defaultDiscount: number;
+  segmentDiscounts?: Record<string, number>;
   allSections: QuoteSection[];
   onUpdateSectionName: (sectionId: string, newName: string) => void;
   onDeleteSection: (sectionId: string) => void;
@@ -44,6 +45,7 @@ export const BathroomSectionCard: React.FC<BathroomSectionCardProps> = ({
   sectionIndex,
   totalSections,
   defaultDiscount,
+  segmentDiscounts,
   allSections,
   onUpdateSectionName,
   onDeleteSection,
@@ -71,7 +73,7 @@ export const BathroomSectionCard: React.FC<BathroomSectionCardProps> = ({
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const totals = calculateSectionTotals(section, defaultDiscount);
+  const totals = calculateSectionTotals(section, defaultDiscount, segmentDiscounts);
 
   // Keep section quick-search in sync when new custom items or cloud updates arrive
   useEffect(() => {
@@ -575,7 +577,10 @@ export const BathroomSectionCard: React.FC<BathroomSectionCardProps> = ({
             ) : (
               section.items.map((item, itemIdx) => {
                 const isCustomDiscount = item.customDiscountPercent !== undefined && item.customDiscountPercent !== null;
-                const disc = isCustomDiscount ? item.customDiscountPercent! : defaultDiscount;
+                const seg = (item.product?.priceSegment || 'Other').trim().toUpperCase();
+                const hasSegmentDefault = segmentDiscounts?.[seg] !== undefined;
+                const inheritedDiscount = hasSegmentDefault ? segmentDiscounts![seg] : defaultDiscount;
+                const disc = getEffectiveItemDiscount(item, defaultDiscount, segmentDiscounts);
                 const unitOffer = item.unitPriceOverride ?? Math.round(item.product.mrp * (1 - disc / 100));
                 const lineTotal = unitOffer * item.quantity;
 
@@ -702,7 +707,7 @@ export const BathroomSectionCard: React.FC<BathroomSectionCardProps> = ({
                                 });
                               } else {
                                 const parsed = parseFloat(rawVal);
-                                const newDisc = isNaN(parsed) ? defaultDiscount : Math.min(100, Math.max(0, parsed));
+                                const newDisc = isNaN(parsed) ? inheritedDiscount : Math.min(100, Math.max(0, parsed));
                                 onUpdateItem(section.id, item.id, it => ({
                                   ...it,
                                   customDiscountPercent: newDisc,
@@ -717,8 +722,10 @@ export const BathroomSectionCard: React.FC<BathroomSectionCardProps> = ({
                             }`}
                             title={
                               isCustomDiscount
-                                ? `Manually edited discount: ${disc}%. Stays fixed when quote default changes.`
-                                : `Following quote-level default discount (${defaultDiscount}%).`
+                                ? `Manually edited discount: ${disc}%. Stays fixed when segment/quote default changes.`
+                                : hasSegmentDefault
+                                  ? `Following ${seg} segment default (${inheritedDiscount}%).`
+                                  : `Following quote-level default discount (${inheritedDiscount}%).`
                             }
                           />
                           {isCustomDiscount && (
@@ -733,7 +740,11 @@ export const BathroomSectionCard: React.FC<BathroomSectionCardProps> = ({
                                 };
                               })}
                               className="text-[#6B6864] hover:text-[#A8443A] hover:bg-[#FAFAF9] rounded p-0.5 transition-colors cursor-pointer"
-                              title={`Reset to Quote Default (${defaultDiscount}%)`}
+                              title={
+                                hasSegmentDefault
+                                  ? `Reset to ${seg} Segment Default (${inheritedDiscount}%)`
+                                  : `Reset to Quote Default (${inheritedDiscount}%)`
+                              }
                             >
                               <span className="text-[10px] font-bold">↺</span>
                             </button>

@@ -1,6 +1,6 @@
 import ExcelJS from 'exceljs';
 import { Quotation, ShowroomInfo } from '../types';
-import { normalizeQuote, calculateSectionTotals, calculateQuoteTotals } from '../utils/quoteUtils';
+import { normalizeQuote, calculateSectionTotals, calculateQuoteTotals, getEffectiveItemDiscount } from '../utils/quoteUtils';
 import { preloadQuoteImages } from './pdfExport';
 
 interface PreparedExcelImage {
@@ -190,7 +190,7 @@ export async function exportQuotationToExcel(rawQuote: Quotation, showroom: Show
   const sectionSubtotalRowNumbers: number[] = [];
 
   quote.sections.forEach((section, sIdx) => {
-    const secTotals = calculateSectionTotals(section, quote.defaultDiscountPercent);
+    const secTotals = calculateSectionTotals(section, quote.defaultDiscountPercent, quote.segmentDiscounts);
 
     // Section Banner Row
     const secRow = worksheet.addRow([`SECTION ${sIdx + 1}: ${section.name.toUpperCase()} (${secTotals.unitsCount} items)`]);
@@ -222,7 +222,7 @@ export async function exportQuotationToExcel(rawQuote: Quotation, showroom: Show
       const thumb = embeddedImagesBySku.get(skuKey);
 
       const itemMrp = item.product.mrp;
-      const disc = item.customDiscountPercent ?? quote.defaultDiscountPercent;
+      const disc = getEffectiveItemDiscount(item, quote.defaultDiscountPercent, quote.segmentDiscounts);
       const unitOffer = item.unitPriceOverride ?? Math.round(itemMrp * (1 - disc / 100));
       const lineMrp = itemMrp * item.quantity;
       const lineOffer = unitOffer * item.quantity;

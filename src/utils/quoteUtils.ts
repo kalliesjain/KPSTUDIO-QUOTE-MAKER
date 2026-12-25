@@ -65,6 +65,7 @@ export function normalizeQuote(raw: any): Quotation {
     },
     sections: [],
     defaultDiscountPercent: raw.defaultDiscountPercent !== undefined ? raw.defaultDiscountPercent : 35,
+    segmentDiscounts: raw.segmentDiscounts,
     extraLumpSumDiscount: raw.extraLumpSumDiscount || 0,
     taxRatePercent: raw.taxRatePercent !== undefined ? raw.taxRatePercent : 18,
     taxType: raw.taxType || 'inclusive',
@@ -275,7 +276,26 @@ export interface SectionTotals {
   unitsCount: number;
 }
 
-export function calculateSectionTotals(section: QuoteSection, defaultDiscount: number): SectionTotals {
+export function getEffectiveItemDiscount(
+  item: QuoteItem,
+  defaultDiscount: number,
+  segmentDiscounts?: Record<string, number>
+): number {
+  if (item.customDiscountPercent !== undefined && item.customDiscountPercent !== null) {
+    return item.customDiscountPercent;
+  }
+  const seg = (item.product?.priceSegment || 'Other').trim().toUpperCase();
+  if (segmentDiscounts && segmentDiscounts[seg] !== undefined) {
+    return segmentDiscounts[seg];
+  }
+  return defaultDiscount;
+}
+
+export function calculateSectionTotals(
+  section: QuoteSection,
+  defaultDiscount: number,
+  segmentDiscounts?: Record<string, number>
+): SectionTotals {
   let totalMrp = 0;
   let totalOffer = 0;
   let unitsCount = 0;
@@ -283,7 +303,7 @@ export function calculateSectionTotals(section: QuoteSection, defaultDiscount: n
   (section.items || []).forEach(item => {
     const qty = item.quantity || 1;
     const mrp = item.product.mrp || 0;
-    const disc = item.customDiscountPercent !== undefined ? item.customDiscountPercent : defaultDiscount;
+    const disc = getEffectiveItemDiscount(item, defaultDiscount, segmentDiscounts);
     const unitPrice = item.unitPriceOverride !== undefined ? item.unitPriceOverride : Math.round(mrp * (1 - disc / 100));
 
     totalMrp += mrp * qty;
@@ -366,7 +386,7 @@ export function calculateQuoteTotals(quote: Quotation): QuoteGrandTotals {
   let totalItemsCount = 0;
 
   (quote.sections || []).forEach(sec => {
-    const secTotals = calculateSectionTotals(sec, quote.defaultDiscountPercent);
+    const secTotals = calculateSectionTotals(sec, quote.defaultDiscountPercent, quote.segmentDiscounts);
     totalMrp += secTotals.totalMrp;
     totalGrossOffer += secTotals.totalOffer;
     totalItemsCount += secTotals.unitsCount;

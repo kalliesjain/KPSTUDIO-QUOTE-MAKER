@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Quotation, ShowroomInfo, PdfExportOptions, QuoteSection, QuoteItem } from '../types';
-import { normalizeQuote, calculateSectionTotals, calculateQuoteTotals, getAllQuoteItems } from '../utils/quoteUtils';
+import { normalizeQuote, calculateSectionTotals, calculateQuoteTotals, getAllQuoteItems, getEffectiveItemDiscount } from '../utils/quoteUtils';
 import { getCachedSkuPhoto, fetchSkuPhoto } from './productPhotoService';
 import { getActiveTemplateLogos } from './templateLogos';
 
@@ -469,7 +469,7 @@ export async function generateMasterTemplatePdf(
 
   sectionsToRender.forEach((section, sIdx) => {
     const secLabel = cleanSectionName(section.name) || getBathroomOptionLabel(sIdx, section.name);
-    const secTotals = calculateSectionTotals(section, quote.defaultDiscountPercent);
+    const secTotals = calculateSectionTotals(section, quote.defaultDiscountPercent, quote.segmentDiscounts);
 
     // 1. Section Header Banner Row inside continuous table
     tableBody.push([
@@ -513,8 +513,7 @@ export async function generateMasterTemplatePdf(
         const mrpVal = item.product.mrp || 0;
         const qty = item.quantity || 1;
         const totalMrp = mrpVal * qty;
-        const disc =
-          item.customDiscountPercent !== undefined ? item.customDiscountPercent : quote.defaultDiscountPercent;
+        const disc = getEffectiveItemDiscount(item, quote.defaultDiscountPercent, quote.segmentDiscounts);
         const unitOffer =
           item.unitPriceOverride !== undefined ? item.unitPriceOverride : Math.round(mrpVal * (1 - disc / 100));
         const lineOffer = unitOffer * qty;
@@ -678,6 +677,7 @@ export async function generateMasterTemplatePdf(
   renderClosingDocumentBlock(
     doc,
     quote,
+    sectionsToRender,
     showroom,
     grandTotals,
     lastTableY,
@@ -685,6 +685,7 @@ export async function generateMasterTemplatePdf(
     pageHeight,
     margin,
     opts.includeGrandTotalRow !== false && showOfferCol,
+    opts.showMrpColumn !== false || opts.showTotalMrpColumn === true,
     includeLogos
   );
 
@@ -704,6 +705,7 @@ export async function generateMasterTemplatePdf(
 function renderClosingDocumentBlock(
   doc: any,
   quote: Quotation,
+  sectionsToRender: QuoteSection[],
   showroom: ShowroomInfo,
   grandTotals: ReturnType<typeof calculateQuoteTotals>,
   afterTableY: number,
@@ -711,54 +713,147 @@ function renderClosingDocumentBlock(
   pageHeight: number,
   margin: number,
   showGrandTotal: boolean,
+  showSummaryMrp: boolean,
   includeLogos: boolean
 ): void {
   const rightMargin = pageWidth - margin;
   const printableWidth = pageWidth - margin * 2;
   const terms = (showroom.termsAndConditions || []).slice(0, 8);
 
+  const summarySections = sectionsToRender.filter(sec => (sec.items || []).length > 0);
+  const summaryRows = summarySections.map((sec, idx) => {
+    const secLabel = cleanSectionName(sec.name) || getBathroomOptionLabel(idx, sec.name);
+    const secTotals = calculateSectionTotals(sec, quote.defaultDiscountPercent, quote.segmentDiscounts);
+    return {
+      sno: String(idx + 1),
+      description: secLabel.toUpperCase(),
+      mrp: secTotals.totalMrp,
+      net: secTotals.totalOffer
+    };
+  });
+
+  const isFiltered = sectionsToRender.length !== (quote.sections || []).length;
+  const summaryTotalMrp = isFiltered
+    ? summaryRows.reduce((acc, r) => acc + r.mrp, 0)
+    : grandTotals.totalMrp;
+  const summaryGrossOffer = isFiltered
+    ? summaryRows.reduce((acc, r) => acc + r.net, 0)
+    : grandTotals.totalGrossOffer;
+  const extraDiscount = isFiltered ? 0 : grandTotals.extraLumpSumDiscount;
+  const finalPayable = isFiltered ? summaryGrossOffer : grandTotals.finalNetPayable;
+
+  const extraRowCount = extraDiscount > 0 ? 1 : 0;
   const grandTotalHeight = showGrandTotal
-    ? (grandTotals.extraLumpSumDiscount > 0 ? 19 : 13.5)
+    ? 18 + (summaryRows.length + extraRowCount + 2) * 6.2
     : 0;
   const termsHeight = terms.length > 0 ? 10 + terms.length * 4 : 0;
   const logosHeight = includeLogos ? 19 : 0;
   const sigHeight = 16;
   const neededHeight = grandTotalHeight + termsHeight + logosHeight + sigHeight + 8;
 
-  let curY = afterTableY + 2;
+  let curY = afterTableY + 3;
   if (curY + neededHeight > pageHeight - 10) {
     doc.addPage();
     drawShowroomMasthead(doc, showroom, pageWidth, margin, includeLogos);
     curY = 28;
   }
 
-  // 1. Grand Total + Extra Discount + Amount in Words Box
+  // 1. Bathroom-wise Summary Breakdown Table + Grand Total + Amount in Words Box
   if (showGrandTotal) {
-    doc.setDrawColor(100, 116, 139);
-    doc.setLineWidth(0.25);
+    const totalLabel = `GRAND TOTAL (${quote.taxType === 'inclusive' ? 'Incl. 18% GST' : quote.taxType === 'exclusive' ? '18% GST Extra' : 'Net'})`;
 
-    if (grandTotals.extraLumpSumDiscount > 0) {
-      doc.setFillColor(255, 255, 255);
-      doc.rect(margin, curY, printableWidth, 5.8, 'FD');
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7.5);
-      doc.setTextColor(51, 65, 85);
-      doc.text('Extra Lump-Sum Discount:', rightMargin - 35, curY + 4, { align: 'right' });
-      doc.text(`-${Math.round(grandTotals.extraLumpSumDiscount).toLocaleString('en-IN')}`, rightMargin - 2, curY + 4, { align: 'right' });
-      curY += 5.8;
+    const summaryHead = showSummaryMrp
+      ? [['S.No.', 'Description', 'MRP', 'Net Price']]
+      : [['S.No.', 'Description', 'Net Price']];
+
+    const summaryBody: any[] = summaryRows.map(r =>
+      showSummaryMrp
+        ? [r.sno, r.description, Math.round(r.mrp).toLocaleString('en-IN'), Math.round(r.net).toLocaleString('en-IN')]
+        : [r.sno, r.description, Math.round(r.net).toLocaleString('en-IN')]
+    );
+
+    if (extraDiscount > 0) {
+      summaryBody.push(
+        showSummaryMrp
+          ? ['', 'Extra Lump-Sum Discount', '-', `-${Math.round(extraDiscount).toLocaleString('en-IN')}`]
+          : ['', 'Extra Lump-Sum Discount', `-${Math.round(extraDiscount).toLocaleString('en-IN')}`]
+      );
     }
 
-    doc.setFillColor(241, 245, 249);
-    doc.rect(margin, curY, printableWidth, 7.2, 'FD');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9);
-    doc.setTextColor(15, 23, 42);
-    const totalLabel = `GRAND TOTAL (${quote.taxType === 'inclusive' ? 'Incl. 18% GST' : quote.taxType === 'exclusive' ? '18% GST Extra' : 'Net'}):`;
-    doc.text(totalLabel, rightMargin - 35, curY + 5, { align: 'right' });
-    doc.setFontSize(9.5);
-    doc.text(`Rs. ${Math.round(grandTotals.finalNetPayable).toLocaleString('en-IN')}`, rightMargin - 2, curY + 5, { align: 'right' });
-    curY += 7.2;
+    const totalRowStyle = {
+      fontStyle: 'bold' as const,
+      fontSize: 8.5,
+      fillColor: [241, 245, 249] as [number, number, number],
+      textColor: [15, 23, 42] as [number, number, number]
+    };
 
+    summaryBody.push(
+      showSummaryMrp
+        ? [
+            { content: '', styles: totalRowStyle },
+            { content: totalLabel, styles: { ...totalRowStyle, halign: 'right' as const } },
+            { content: `Rs. ${Math.round(summaryTotalMrp).toLocaleString('en-IN')}`, styles: { ...totalRowStyle, halign: 'right' as const } },
+            { content: `Rs. ${Math.round(finalPayable).toLocaleString('en-IN')}`, styles: { ...totalRowStyle, halign: 'right' as const } }
+          ]
+        : [
+            { content: '', styles: totalRowStyle },
+            { content: totalLabel, styles: { ...totalRowStyle, halign: 'right' as const } },
+            { content: `Rs. ${Math.round(finalPayable).toLocaleString('en-IN')}`, styles: { ...totalRowStyle, halign: 'right' as const } }
+          ]
+    );
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text('QUOTATION SUMMARY', margin, curY + 3.5);
+    curY += 5;
+
+    autoTable(doc, {
+      startY: curY,
+      margin: { left: margin, right: margin, top: 28, bottom: 14 },
+      head: summaryHead,
+      body: summaryBody,
+      theme: 'grid',
+      styles: {
+        font: 'helvetica',
+        fontSize: 7.8,
+        textColor: [15, 23, 42],
+        lineColor: [148, 163, 184],
+        lineWidth: 0.2,
+        cellPadding: { top: 1.6, bottom: 1.6, left: 2.5, right: 2.5 },
+        valign: 'middle'
+      },
+      headStyles: {
+        fillColor: [30, 58, 95],
+        textColor: [255, 255, 255],
+        fontStyle: 'bold',
+        fontSize: 7.8,
+        halign: 'center'
+      },
+      columnStyles: showSummaryMrp
+        ? {
+            0: { cellWidth: 14, halign: 'center' },
+            1: { cellWidth: 'auto', halign: 'left' },
+            2: { cellWidth: 32, halign: 'right' },
+            3: { cellWidth: 34, halign: 'right', fontStyle: 'bold' }
+          }
+        : {
+            0: { cellWidth: 14, halign: 'center' },
+            1: { cellWidth: 'auto', halign: 'left' },
+            2: { cellWidth: 36, halign: 'right', fontStyle: 'bold' }
+          },
+      didDrawPage: (data: any) => {
+        if (data.pageNumber > 1) {
+          drawShowroomMasthead(doc, showroom, pageWidth, margin, includeLogos);
+        }
+      }
+    });
+
+    // @ts-ignore
+    curY = (doc.lastAutoTable?.finalY || curY) + 1.5;
+
+    doc.setDrawColor(100, 116, 139);
+    doc.setLineWidth(0.25);
     doc.setFillColor(255, 255, 255);
     doc.rect(margin, curY, printableWidth, 6, 'FD');
     doc.setFont('helvetica', 'bold');
@@ -767,7 +862,7 @@ function renderClosingDocumentBlock(
     doc.text('Amount Chargeable (in words):', margin + 2, curY + 4.1);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(15, 23, 42);
-    doc.text(numberToIndianRupeesWords(grandTotals.finalNetPayable), margin + 41, curY + 4.1, {
+    doc.text(numberToIndianRupeesWords(finalPayable), margin + 41, curY + 4.1, {
       maxWidth: printableWidth - 55
     });
     doc.setFont('helvetica', 'bold');

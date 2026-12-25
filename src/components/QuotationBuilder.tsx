@@ -42,8 +42,65 @@ import {
   moveItemToSection,
   calculateQuoteTotals,
   getAllQuoteItems,
+  getEffectiveItemDiscount,
   normalizeQuote
 } from '../utils/quoteUtils';
+
+interface DiscountNumberInputProps {
+  value: number | '';
+  placeholder?: string;
+  title?: string;
+  className?: string;
+  onChangeValue: (val: number | undefined) => void;
+}
+
+const DiscountNumberInput: React.FC<DiscountNumberInputProps> = ({
+  value,
+  placeholder,
+  title,
+  className,
+  onChangeValue
+}) => {
+  const [draft, setDraft] = useState<string | null>(null);
+
+  const displayed = draft !== null ? draft : (value === '' ? '' : String(value));
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      placeholder={placeholder}
+      title={title}
+      value={displayed}
+      onFocus={(e) => {
+        setDraft(value === '' ? '' : String(value));
+        e.currentTarget.select();
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        if (raw !== '' && !/^\d*\.?\d*$/.test(raw)) return;
+        setDraft(raw);
+        if (raw === '' || raw === '.') return;
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed)) {
+          onChangeValue(Math.min(100, Math.max(0, parsed)));
+        }
+      }}
+      onBlur={() => {
+        if (draft === '' || draft === '.') {
+          onChangeValue(undefined);
+        } else if (draft !== null) {
+          const parsed = Number(draft);
+          if (Number.isFinite(parsed)) {
+            onChangeValue(Math.min(100, Math.max(0, parsed)));
+          }
+        }
+        setDraft(null);
+      }}
+      className={className}
+    />
+  );
+};
 
 interface QuotationBuilderProps {
   quote: Quotation;
@@ -149,6 +206,24 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
         ...norm,
         sections: updatedSections,
         items: getAllQuoteItems({ ...norm, sections: updatedSections }),
+        updatedAt: new Date().toISOString()
+      };
+    });
+  };
+
+  const handleSegmentDiscountChange = (series: string, rawVal: number | undefined) => {
+    setQuote(prev => {
+      const norm = normalizeQuote(prev);
+      const nextSegmentDiscounts = { ...(norm.segmentDiscounts || {}) };
+      if (rawVal === undefined) {
+        delete nextSegmentDiscounts[series];
+      } else {
+        const clamped = Math.min(100, Math.max(0, Number.isFinite(rawVal) ? rawVal : 0));
+        nextSegmentDiscounts[series] = clamped;
+      }
+      return {
+        ...norm,
+        segmentDiscounts: Object.keys(nextSegmentDiscounts).length > 0 ? nextSegmentDiscounts : undefined,
         updatedAt: new Date().toISOString()
       };
     });
@@ -864,24 +939,56 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
 
         {/* Global Trade Discount and Parameters Bar */}
         <div className="pt-2 border-t border-[#E7E5E2] flex flex-wrap items-center justify-between gap-3 text-xs bg-[#FAFAF9] p-3 rounded-lg border border-[#E7E5E2]">
-          
-          <div className="flex items-center space-x-2">
-            <span className="font-semibold text-[#1C1B1A]">Default Trade Discount:</span>
-            <input
-              type="number"
-              min="0"
-              max="100"
-              step="any"
-              value={quote.defaultDiscountPercent}
-              onChange={(e) => setQuote(prev => ({ ...prev, defaultDiscountPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)) }))}
-              className="w-16 h-8 px-2 bg-white border border-[#E7E5E2] rounded-md font-mono font-bold text-center text-[#1E3A5F] text-xs shadow-2xs focus:border-[#1E3A5F] focus:outline-none"
-              title="Applied to all line items by default (except rows with manual discount edits)"
-            />
-            <span className="font-semibold text-[#1E3A5F]">% Off MRP</span>
-            <span className="text-[11px] text-[#6B6864] hidden md:inline">
-              (Quote-level default; individual rows can still be manually edited)
-            </span>
-          </div>
+          {availableSeries.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-[#1C1B1A]">Segment Discounts:</span>
+              {availableSeries.map(({ series, count }) => {
+                // Show saved segment discount, or uniform discount if all items in this segment match
+                let displayVal: number | '' = quote.segmentDiscounts?.[series] ?? '';
+                if (displayVal === '') {
+                  const vals = new Set<number>();
+                  for (const sec of quote.sections || []) {
+                    for (const it of sec.items || []) {
+                      if ((it.product?.priceSegment || 'Other').trim().toUpperCase() === series) {
+                        vals.add(getEffectiveItemDiscount(it, quote.defaultDiscountPercent, quote.segmentDiscounts));
+                      }
+                    }
+                  }
+                  if (vals.size === 1) displayVal = Array.from(vals)[0];
+                }
+                return (
+                  <div
+                    key={series}
+                    className="inline-flex items-center gap-1 bg-white border border-[#E7E5E2] rounded-lg px-2 py-1 shadow-2xs"
+                    title={`Default % off MRP for ${series} items (${count} rows). Individual rows can still be overridden.`}
+                  >
+                    <span className="font-mono font-bold text-[11px] text-[#1E3A5F]">
+                      {series}
+                    </span>
+                    <span className="text-[10px] text-[#9A9792]">({count})</span>
+                    <DiscountNumberInput
+                      placeholder={String(quote.defaultDiscountPercent)}
+                      value={displayVal}
+                      onChangeValue={(val) => handleSegmentDiscountChange(series, val)}
+                      className="w-12 h-6 px-1 bg-[#FAFAF9] border border-[#CBD5E1] rounded font-mono font-bold text-right text-[#1E3A5F] text-xs focus:border-[#1E3A5F] focus:bg-white focus:outline-none"
+                    />
+                    <span className="text-[11px] font-semibold text-[#6B6864]">%</span>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex items-center space-x-2">
+              <span className="font-semibold text-[#1C1B1A]">Default Trade Discount:</span>
+              <DiscountNumberInput
+                value={quote.defaultDiscountPercent}
+                onChangeValue={(val) => setQuote(prev => ({ ...prev, defaultDiscountPercent: val ?? 0 }))}
+                className="w-16 h-8 px-2 bg-white border border-[#E7E5E2] rounded-md font-mono font-bold text-center text-[#1E3A5F] text-xs shadow-2xs focus:border-[#1E3A5F] focus:outline-none"
+                title="Applied to all line items by default (except rows with manual discount edits)"
+              />
+              <span className="font-semibold text-[#1E3A5F]">% Off MRP</span>
+            </div>
+          )}
 
           <div className="flex items-center space-x-2">
             <span className="font-medium text-[#6B6864]">Lump-Sum Extra Off (₹):</span>
@@ -985,6 +1092,7 @@ export const QuotationBuilder: React.FC<QuotationBuilderProps> = ({
             sectionIndex={idx}
             totalSections={quote.sections.length}
             defaultDiscount={quote.defaultDiscountPercent}
+            segmentDiscounts={quote.segmentDiscounts}
             allSections={quote.sections}
             onUpdateSectionName={handleUpdateSectionName}
             onDeleteSection={handleDeleteSection}

@@ -239,6 +239,7 @@ export interface Quotation {
   tileItems?: TileQuoteItem[];
   tileDetails?: TileQuoteDetails;
   defaultDiscountPercent: number; // e.g. 35% or custom
+  segmentDiscounts?: Record<string, number>; // e.g. { G3: 50, G4: 52, G5: 55 }
   extraLumpSumDiscount: number;
   taxRatePercent: number; // 18% GST typical for sanitaryware in India
   taxType: 'inclusive' | 'exclusive' | 'none';
